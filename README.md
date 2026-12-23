@@ -30,7 +30,7 @@ So the V8 burble comes from its firing order, and the boxer rumble from headers 
 
 ## The engines
 
-| | |
+| Type | Engines |
 |---|---|
 | **V engines** | Muscle V8, Supercharged V8, Flat-plane V8, Exotic V10, Grand Tourer V12, Grand Prix V10 |
 | **Sixes, fives and fours** | Air-cooled Flat-six, Turbo Straight-six, Rally Five-cylinder, Hot Hatch Four, Boxer Four Turbo |
@@ -94,9 +94,11 @@ In the program's folder, run `./firing-order` (just `firing-order` in the Window
 
 Copy an entry in `makeEngines()` in `firing-order.cpp` and change the numbers: firing order, displacement, pipe lengths, redline and so on. Loudness sets itself.
 
+Want it in the project? See [CONTRIBUTING.md](CONTRIBUTING.md). What's planned next is in the [roadmap](ROADMAP.md).
+
 ## How it was made
 
-Claude Opus 5.6 wrote and tested the code from my prompts and feedback. It can't hear, so it tuned the sound by measuring it: harmonics, idle speed, rev times and noise.
+Claude Opus 5.6 wrote and tested the original code from my prompts and feedback. It can't hear, so it tuned the sound by measuring it: harmonics, idle speed, rev times and noise.
 
 ## Licence
 

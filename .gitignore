@@ -1,5 +1,6 @@
 /build/
 /wav/
+/local/
 *.wav
 *.exe
 *.o
