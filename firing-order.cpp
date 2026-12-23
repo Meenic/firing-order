@@ -2025,13 +2025,13 @@ static int runInteractive() {
         std::string o = "\x1b[H"; char line[320];
         auto put = [&](const std::string& x) { o += x + "\x1b[K\r\n"; };
         put("\x1b[1m  FIRING ORDER\x1b[0m\x1b[38;5;245m   simulated live, no samples\x1b[0m");
-        const int rows = (static_cast<int>(specs.size()) + 1) / 2;
+        const int rows = (static_cast<int>(specs.size()) + 2) / 3;
         for (int r = 0; r < rows; ++r) {
-            std::string x = "  ";
-            for (int c = 0; c < 2; ++c) {
+            std::string x = " ";
+            for (int c = 0; c < 3; ++c) {
                 const int i = r + c * rows; if (i >= static_cast<int>(specs.size())) continue;
-                std::snprintf(line, sizeof line, i == current ? "\x1b[48;5;25;97m %2d  %-28s\x1b[0m   " : "\x1b[38;5;250m %2d  %-28s\x1b[0m   ", i + 1, specs[i].name.c_str());
-                x += line;
+                std::snprintf(line, sizeof line, i == current ? "\x1b[48;5;25;97m %2d %-20.20s \x1b[0m" : "\x1b[38;5;250m %2d %-20.20s \x1b[0m", i + 1, specs[i].name.c_str());
+                x += " "; x += line;
             }
             put(x);
         }
