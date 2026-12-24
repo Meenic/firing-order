@@ -2309,6 +2309,6 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (cmd == "--test") return selfTest(specs);
-    if (cmd == "--version") { std::puts("firing-order 1.1.1"); return 0; }
+    if (cmd == "--version") { std::puts("firing-order 1.2.0"); return 0; }
     return usage(cmd == "--help" || cmd == "-h" ? 0 : 1);
 }
