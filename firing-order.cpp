@@ -424,6 +424,7 @@ private:
     double heat = 0.4, torqueLP = 0, peakTorque = 100;
     bool   ignition = false;
     bool   firstFuel = false;
+    double plate = 1;                             // eases the throttle open after a restart, 0 while switched off
     double cold = 1, startT = -1, catching = 1, goal = 1;              // see warmUp()
     double catchT = 0, starter = 0, kickT = 0, coolT = 0, coasting = 0, fuelCut = 0, limitHold = 0;
     bool   settling = false;                      // from cranking until the revs are down or the gas is touched
@@ -694,7 +695,8 @@ private:
         else             { thr = clampd(thrLP, 0, 1); idleAir = clampd(idleTrim + 0.012 * err - 0.002 * rateLP, 0, 0.12); }
         if (firstFuel) thr = std::max(thr, clampd(1.3 - 1.17 * r / spec.idle, 0.16, 0.7));      // full fuel first, eased down on the way to idle
         idleSpark = (r < spec.idle * 1.5 || settling) && thr < 0.05 ? clampd(1 + 2.5 * err, startT >= 0 ? 0.15 : 0.45, 1.25) : 1;
-        if (!ignition) thr = idleAir = 0;
+        plate = ignition ? std::min(1.0, plate + DT / 0.15) : 0;        // opening it in one step clicks
+        thr *= plate; idleAir *= plate;
 
         // Rev limiter: cuts the spark until the revs have dropped a little. Holding the brake
         // and the gas in first gear uses it as launch control, at a lower speed.
