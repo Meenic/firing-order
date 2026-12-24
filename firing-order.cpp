@@ -223,6 +223,7 @@ struct EngineSpec {
     std::string name, blurb;
     Kind   kind = Kind::FourStroke;
     bool   diesel = false;
+    bool   pumpInjector = false;                 // the camshaft drives the injectors, so they knock
     std::vector<CylSpec> cyl;
 
     double litres = 2, boreStroke = 1.0, compression = 10.5, rodRatio = 1.7;
@@ -349,6 +350,7 @@ public:
             else                              stepFourStroke(c, dTheta, torque, knock, runnerFlow);
         }
 
+        if (spec.pumpInjector) running += ((starter > 0 || catchT > 0 ? 0.0 : 1.0) - running) * DT * 24;
         stepIntake(runnerFlow, in);
         stepExhaust(exL, exR);
         if (spec.flap) exL = exR = flapSound();
@@ -391,6 +393,9 @@ private:
     Pipe duct;
     OnePole ductTip, inNoise;
     Rng rng;
+    Rng camNoise{0x94ac3721u};
+    double cam = 0, seat = 0;                     // injector knock: cam load, needle closing
+    Biquad head, needle;
 
     double cycle = 720, norm = 1;             // shaft degrees per cycle; scale to 4-stroke degrees
     double Vd = 0, Vc = 0, crankR = 0, rodL = 0, pistonA = 0;
@@ -402,6 +407,7 @@ private:
     double pPlenum = PATM, boost = 0, turbo = 0, exFlow = 0, exFlowRef = 1, throttleFlow = 0;
     bool   plain = spec.flap || spec.plain;
     double loose = spec.plain ? 1 : 0;                             // how much of spec.bare is heard now
+    double running = 0;                           // pump injectors: silent (0) while cranking, else 1
     double whir = 0, ease = 1;                    // ease: 0 lets a diesel knock and hiss in full, see stepExhaust()
     double fresh = 0;                             // 1 = the plain mix while cranking, gone 1.5 s after the engine runs
     double air = 1, hush = 1, warm = 1, calm = 0.2, rush = 0, rushRef = 1, exDull = 1, exBright = 1, inDull = 1, inBright = 1;     // flow noise, see stepExhaust()
@@ -501,6 +507,7 @@ private:
         exDull = inDull = lpCoef(1200); exBright = lpCoef(3200); inBright = lpCoef(3500);
 
         for (int i = 0; i < 3; ++i) res[i].bandpass(spec.block[i], i == 0 ? 2.2 : 3.0, SR);
+        if (spec.pumpInjector) { head.bandpass(690, 1.1, SR); needle.bandpass(2150, 1.4, SR); }
         wobble.set(12); housing.bandpass(1000, 1.0, SR); tickLp.set(5500); knockHp.set(700); mechLp.set(9000); ringLp1.set(1000); ringLp2.set(1000);
         kOpen = lpCoef(25); kClose = lpCoef(spec.shiftTime < 0.1 ? 18 : 11);
         bovLp.set(5200); bovHp.set(900); propLp.set(700); propHp.set(60); whLp.set(9000);
@@ -808,6 +815,13 @@ private:
         const double a = sh * norm;                                      // 0..720, 0 = firing TDC
         const double ph = a > 360 ? a - 720 : a;
         if (c.lastPh < -75 && ph >= -75) armCombustion(c);
+        if (spec.pumpInjector && running > 0 && !muteExtras) {
+            // Injector follower load, then needle closure.
+            if (c.lastPh < -14 && ph >= -14)
+                cam += running * c.trim * (0.8 + 0.3 * camNoise.bi());
+            if (c.lastPh < 8 && ph >= 8 && c.Q > 0 && c.burning)
+                seat += running * (0.6 + 0.8 * thr) * (1 + 0.25 * camNoise.bi());
+        }
         valveTicks(c, a);
         c.lastPh = ph;
 
@@ -911,6 +925,7 @@ private:
         const double least = 0.20 + 0.24 * warm;
         calm += (least + (1 - least) * load * load - calm) * DT / 0.15;
         rush = load + ease * (calm - load);
+        if (spec.pumpInjector && !muteExtras) rush += running * (0.09 + 0.59 * pull - rush);
         air += ((catchT > 0 ? 0.3 : 1) - air) * DT * 20;                         // only a little air moves before the first burn
         rush *= air;
         const double bright = exDull + (exBright - exDull) * rush;
@@ -1113,6 +1128,15 @@ private:
         double y = ring + res[0].run(ex) * 1.2 + res[1].run(ex) + res[2].run(ex) * 0.8;
         mech = mechLp.lp(y) * gMech * spec.mechLevel;
         if (muteExtras) return;
+        if (spec.pumpInjector) {
+            cam -= cam * DT / 0.007;
+            seat -= seat * DT / 0.0016;
+            const double rattle = head.run(camNoise.bi() * cam);
+            const double tap = needle.run(camNoise.bi() * seat);
+            const double speed = rpm() / spec.redline;
+            mech *= 1 - running * (0.48 + 0.33 * turbo);
+            mech += (0.30 + 1.65 * speed + 0.45 * turbo) * (2.5 * rattle + 1.16 * tap);
+        }
 
         whir += ((starter > 0 && !spec.flap ? 1 : 0) - whir) * DT * (starter > 0 ? 25 : 10);
         if (whir > 1e-3) {                                                  // starter: a small gear driving the flywheel's teeth
@@ -1453,7 +1477,7 @@ static std::vector<EngineSpec> makeEngines() {
         s.headerDia = 0.036;
         s.exhaust = {{0.15, 0.045, 2800, 0.84}, {1.9, 0.055, 5500, 0.97}, {0.50, 0.160, 2400, 0.93}, {0.60, 0.054, 6000, 0.97}};
         s.steep = 0.8; s.blown = Blown::Turbo; s.boostBar = 1.2; s.spool = 0.75; s.whistle = 1.4;
-        s.inLevel = 0.32; s.mechLevel = 0.50; s.plain = true;
+        s.inLevel = 0.32; s.mechLevel = 0.50; s.plain = true; s.pumpInjector = true;
         s.mass = 1350; s.vmax = 255; s.gears = 6; s.spread = 5.6; s.shiftTime = 0.25;    // long gears: tops out near 200 km/h
         s.block = {{800, 1750, 3300}};
         s.grip = 0.65;                             // front-wheel drive
