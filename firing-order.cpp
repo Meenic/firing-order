@@ -253,6 +253,7 @@ struct EngineSpec {
     bool   plain = false;                        // the plain mix: steady hiss and wind, no extra knock or variation
     double bare = 0;                             // 1 = open headers: full gas lets all the hiss and wind through
     double crackle = 0.0;                        // pops on the overrun, 0..1
+    double catalyst = 0.0;                       // catalytic converters burn up stray fuel before it can pop, 0..1
     double exLevel = 1, inLevel = 0.35, mechLevel = 0.18, gearWhine = 0;
     std::array<double, 3> block{{850, 1900, 3600}};      // structure resonances, Hz
 
@@ -1018,7 +1019,7 @@ private:
 
     // Unburnt mixture lighting up in the hot exhaust: the pops and bangs.
     double afterfire(Bank& b) {
-        b.fuel -= b.fuel * DT * 1.6;
+        b.fuel -= b.fuel * DT * (1.6 + 40 * spec.catalyst);
         if (b.popEnv < 0.02) {
             const double unit = Vd * 1.2;
             const double f = b.fuel / unit;
@@ -1609,6 +1610,20 @@ static std::vector<EngineSpec> makeEngines() {
         s.inLevel = 0.55; s.mechLevel = 0.10; s.gearWhine = 0.25;
         s.mass = 850; s.vmax = 340; s.gears = 5; s.spread = 2.5; s.shiftTime = 0.09;
         s.grip = 1.35; s.pedalTime = 0.12;
+    });
+
+    add("Cosworth GMA V12", "4.0 L, 12,100 rpm, the Gordon Murray T.50", [](EngineSpec& s) {
+        // Real bore, stroke and compression. Valve timing and pipes are tuned to pull all the way to the limiter.
+        s.cyl = layout(even(12), {0, 1}, {0.433, 0.436, 0.439, 0.431, 0.435, 0.438, 0.432, 0.437, 0.434, 0.440, 0.433, 0.436});
+        s.litres = 3.994; s.boreStroke = 1.277; s.compression = 14; s.idle = 1050; s.redline = 12100; s.inertia = 0.105;
+        s.breath = 1.55; s.evo = 127; s.evc = 374; s.ivo = 356; s.ivc = 590; s.friction = 0.65; s.burnDur = 56; s.burnVar = 0.02;
+        s.headerDia = 0.045;
+        s.exhaust = {{0.39, 0.068, 13000, 0.98}, {0.30, 0.110, 6500, 0.96}, {0.35, 0.060, 13000, 0.98}};
+        s.steep = 1.12; s.catalyst = 1;
+        s.runnerLen = 0.26; s.plenum = 7; s.ductLen = 0.45; s.inLevel = 0.55; s.mechLevel = 0.16; s.gearWhine = 0.25;
+        s.block = {{1100, 2400, 4400}};
+        s.mass = 997; s.vmax = 364; s.gears = 6; s.spread = 3.9; s.shiftTime = 0.16;
+        s.grip = 1.10; s.pedalTime = 0.10;
     });
 
     return list;
