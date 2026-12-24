@@ -362,6 +362,9 @@ public:
         exL *= hush * gEx * spec.exLevel; exR *= hush * gEx * spec.exLevel;
         in = in * gIn * spec.inLevel + blowerSound();
         if (spec.propeller) { double p = propSound(); exL += p; exR += p; }
+        // Switched off and stopped: leftover pressure waves and the wind of a rolling car fade out.
+        still = clampd(still + DT * (ignition || omega > 1 ? 10 : -1), 0, 1);
+        exL *= still; exR *= still; in *= still; mech *= still; road *= still;
     }
 
 private:
@@ -410,6 +413,7 @@ private:
     double running = 0;                           // pump injectors: silent (0) while cranking, else 1
     double whir = 0, ease = 1;                    // ease: 0 lets a diesel knock and hiss in full, see stepExhaust()
     double fresh = 0;                             // 1 = the plain mix while cranking, gone 1.5 s after the engine runs
+    double still = 1;                             // 0 once the engine is off and has stopped
     double air = 1, hush = 1, warm = 1, calm = 0.2, rush = 0, rushRef = 1, exDull = 1, exBright = 1, inDull = 1, inBright = 1;     // flow noise, see stepExhaust()
     double heat = 0.4, torqueLP = 0, peakTorque = 100;
     bool   ignition = false;
