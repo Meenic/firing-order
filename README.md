@@ -1,6 +1,6 @@
 # Firing Order
 
-Twenty engines you can drive from your terminal. Every sound is simulated live in C++, with no audio samples and no third-party libraries.
+Twenty-one engines you can drive from your terminal. Every sound is simulated live in C++, with no audio samples and no third-party libraries.
 
 ![The dashboard with the Exotic V10 at 8,400 rpm](media/screenshot.png)
 
@@ -33,7 +33,7 @@ So the V8 burble comes from its firing order, and the boxer rumble from headers 
 | Type | Engines |
 |---|---|
 | **V engines** | Muscle V8, Supercharged V8, Flat-plane V8, Exotic V10, Grand Tourer V12, Grand Prix V10 |
-| **Sixes, fives and fours** | Air-cooled Flat-six, Turbo Straight-six, Rally Five-cylinder, Hot Hatch Four, Boxer Four Turbo, 1.9 TDI |
+| **Sixes, fives and fours** | Air-cooled Flat-six, Turbo Straight-six, Rally Five-cylinder, Hot Hatch Four, Boxer Four Turbo, 1.9 TDI, VW Type 1 Flat-four |
 | **Bikes and oddballs** | Twin-rotor Rotary, Cruiser V-twin, Superbike Four, Two-stroke Dirt Bike, Fart Engine |
 | **Heavy and airborne** | Semi-truck Diesel, Radial Aircraft, Fighter-plane V12 |
 
