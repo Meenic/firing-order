@@ -90,6 +90,9 @@ In the program's folder, run `./firing-order` (just `firing-order` in the Window
 ./firing-order --test                       # check every engine on this computer
 ```
 
+For scripted driving, rendering and local playback from an MCP client, see the
+[optional MCP integration](integrations/mcp/README.md).
+
 ## Add your own engine
 
 Copy an entry in `makeEngines()` in `firing-order.cpp` and change the numbers: firing order, displacement, pipe lengths, redline and so on. Loudness sets itself.

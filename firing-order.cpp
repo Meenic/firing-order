@@ -73,8 +73,10 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -290,6 +292,7 @@ public:
     void setClutch(double c)   { clutchTarget = clampd(c, 0, 1); }              // 1 = pedal pushed down
     void setAutomatic(bool on) { automatic = on && !spec.propeller; }
     void setTraction(bool on)  { tcOn = on; }
+    bool ignitionOn() const    { return ignition; }
     void toggleIgnition()      { if (ignition) ignition = false; else start(); }
     void start()               { ignition = true; starter = 5.0; catchT = 0.45 + 0.5 * rng.uni(); }
     void warmStart()           { ignition = true; catchT = 0; omega = spec.idle * 2 * PI / 60; }
@@ -1576,8 +1579,8 @@ private:
 
 class WavWriter {
 public:
-    bool open(const std::string& path) {
-        f = std::fopen(path.c_str(), "wb");
+    bool open(const std::string& path, bool exclusive = false) {
+        f = std::fopen(path.c_str(), exclusive ? "wbx" : "wb");
         if (!f) return false;
         n = 0; header(); return true;
     }
@@ -2085,6 +2088,148 @@ static int runInteractive() {
     return 0;
 }
 
+// Pipe commands use the same engine and studio as the dashboard.
+static int runControl(const std::vector<EngineSpec>& specs) {
+    constexpr int maxFrames = 60 * RATE;
+    Studio studio; WavWriter wav; AutoDriver driver;
+    auto engine = std::make_unique<Engine>(specs[0]); engine->start();
+    int selected = 1, elapsed = 0, blip = 0, commands = 0;
+    double gas = 0, brake = 0, clutch = 0;
+    bool automatic = false, traction = true, autoDrive = false, record = false;
+    const char* shift = "none";
+    float buf[BLOCK * 2];
+    char line[256];
+    auto readValue = [](std::istringstream& in, auto& value, auto low, auto high) {
+        return (in >> value) && value >= low && value <= high;
+    };
+    auto invalid = [&] {
+        std::fprintf(stderr, "Invalid control command on line %d.\n", commands);
+        return 1;
+    };
+    auto driveMode = [&](bool on) {
+        if (on == autoDrive) return;
+        autoDrive = on; driver.reset();
+        if (!on) engine->neutral();
+    };
+    auto report = [&] {
+        const Telemetry t = engine->telemetry();
+        const EngineSpec& spec = specs[selected - 1];
+        const bool shiftNow = t.gear > 0 && t.gear < spec.gears && t.rpm > spec.redline * 0.93;
+        auto tf = [](bool value) { return value ? "true" : "false"; };
+        std::printf(
+            "{\"engine_id\":%d,\"frames\":%d,\"rpm\":%.8g,\"gear\":%d,\"speed_kmh\":%.8g,"
+            "\"throttle\":%.8g,\"gas_pedal\":%.8g,\"brake\":%.8g,\"clutch_pedal\":%.8g,"
+            "\"map_ratio\":%.8g,\"boost_bar\":%.8g,\"power_kw\":%.8g,\"torque_nm\":%.8g,\"slip\":%.8g,\"g\":%.8g,"
+            "\"ignition_on\":%s,\"running\":%s,\"limiter\":%s,\"shifting\":%s,\"clutch_slip\":%s,\"traction_active\":%s,"
+            "\"launch\":%s,\"automatic\":%s,\"traction_enabled\":%s,\"auto_drive\":%s,"
+            "\"propeller\":%s,\"shift_recommended\":%s,\"launch_supported\":%s,"
+            "\"throttle_target\":%.8g,\"brake_target\":%.8g,\"clutch_target\":%.8g,\"automatic_requested\":%s,"
+            "\"microphone\":%d,\"volume\":%.8g,\"recording\":%s,\"shift\":\"%s\"}\n",
+            selected, elapsed, t.rpm, t.gear, t.kmh, t.throttle, t.pedal, t.brake, 1 - t.clutch,
+            t.map, t.boost, t.kw, t.nm, t.slip, t.g, tf(engine->ignitionOn()), tf(t.running), tf(t.limiter), tf(t.shifting),
+            tf(t.clutchSlip), tf(t.traction), tf(t.launch), tf(t.automatic), tf(traction), tf(autoDrive),
+            tf(spec.propeller), tf(shiftNow), tf(!spec.propeller && !spec.diesel && spec.crackle >= 0.3),
+            gas, brake, clutch, tf(automatic), studio.mic.load(), studio.volume.load(), tf(record), shift);
+        std::fflush(stdout); shift = "none";
+    };
+    while (!g_quit && std::cin.getline(line, sizeof line)) {
+        if (++commands > 1202) return invalid();
+        std::istringstream in(line);
+        std::string cmd, extra;
+        in >> cmd;
+        if (cmd == "engine") {
+            int id;
+            if (!readValue(in, id, 1, static_cast<int>(specs.size())) || in >> extra) return invalid();
+            if (id != selected) {
+                selected = id; engine = std::make_unique<Engine>(specs[id - 1]); engine->start();
+                driver.reset(); gas = brake = clutch = 0; blip = 0; shift = "none";
+            }
+        } else if (cmd == "pedals") {
+            if (!readValue(in, gas, 0, 1) || !readValue(in, brake, 0, 1) ||
+                !readValue(in, clutch, 0, 1) || in >> extra) return invalid();
+            autoDrive = false;
+        } else if (cmd == "throttle" || cmd == "brake" || cmd == "clutch") {
+            double& pedal = cmd == "throttle" ? gas : cmd == "brake" ? brake : clutch;
+            if (!readValue(in, pedal, 0, 1) || in >> extra) return invalid();
+            autoDrive = false;
+        } else if (cmd == "snapshot") {
+            if (in >> extra) return invalid();
+            report();
+        } else if (cmd == "blip" || cmd == "ignition" || cmd == "quit") {
+            if (in >> extra) return invalid();
+            if (cmd == "quit") return 0;
+            if (cmd == "ignition") engine->toggleIgnition();
+            else { autoDrive = false; blip = 22 * RATE / 100; }
+        } else if (cmd == "shift") {
+            int dir;
+            if (!readValue(in, dir, -1, 1) || !dir || in >> extra) return invalid();
+            const auto result = engine->userShift(dir);
+            shift = result == Engine::Shift::Ok ? "ok" : result == Engine::Shift::AtEnd ? "at_end" : "too_fast";
+        } else if (cmd == "volume") {
+            double volume;
+            if (!readValue(in, volume, 0, 1.5) || in >> extra) return invalid();
+            studio.volume = volume;
+        } else if (cmd == "mic" || cmd == "automatic" || cmd == "traction" || cmd == "auto_drive" || cmd == "record") {
+            int value;
+            if (!readValue(in, value, 0, cmd == "mic" ? 2 : 1) || in >> extra) return invalid();
+            if (cmd == "mic") studio.mic = value;
+            else if (cmd == "automatic") automatic = value != 0;
+            else if (cmd == "traction") traction = value != 0;
+            else if (cmd == "auto_drive") driveMode(value != 0);
+            else record = value != 0;
+        } else if (cmd == "advance") {
+            int frames;
+            if (!readValue(in, frames, 1, maxFrames - elapsed) || in >> extra) return invalid();
+            if (record && !wav.active() && !wav.open("drive.wav", true)) {
+                std::fputs("Cannot create drive.wav. Use a writable directory without that file.\n", stderr); return 1;
+            }
+            for (int left = frames; left && !g_quit;) {
+                const int n = std::min({left, BLOCK, blip ? blip : BLOCK});
+                if (autoDrive) driver.drive(*engine, n / static_cast<double>(RATE));
+                else {
+                    engine->setThrottle(std::max(gas, blip ? 0.85 : 0.0));
+                    engine->setBrake(brake); engine->setClutch(clutch); engine->setAutomatic(automatic);
+                }
+                engine->setTraction(traction);
+                studio.render(*engine, buf, n);
+                if (record) wav.write(buf, n * 2);
+                blip = std::max(0, blip - n);
+                left -= n; elapsed += n;
+            }
+            report();
+        } else return invalid();
+    }
+    if (!g_quit && !std::cin.eof()) { ++commands; return invalid(); }
+    return g_quit ? 1 : 0;
+}
+
+static int playDemo(const EngineSpec& spec, double seconds, int mic, double volume) {
+    Engine engine(spec); Studio studio; AutoDriver driver;
+    studio.mic = mic; studio.volume = volume; engine.start();
+    const int total = static_cast<int>(seconds * RATE), tail = BLOCK * 8;
+    std::atomic<int> produced{0};
+    AudioOut audio; std::string error;
+    if (!audio.start([&](float* out, int frames) {
+        const int offset = produced.load(), n = std::max(0, std::min(frames, total - offset));
+        if (n) {
+            auto fade = [&](int frame) { return clampd(std::min(frame, total - frame) / (0.15 * RATE), 0, 1); };
+            driver.drive(engine, n / static_cast<double>(RATE));
+            studio.render(engine, out, n, fade(offset), fade(offset + n));
+        }
+        std::fill(out + 2 * n, out + 2 * frames, 0.0f);
+        if (offset < total + tail) produced = offset + frames;
+    }, error)) {
+        std::fprintf(stderr, "Live sound is not available: %s.\n", error.c_str()); return 1;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds + 3);
+    while (!g_quit && produced < total + tail && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    audio.stop();
+    if (g_quit || produced < total + tail) { std::fputs("Speaker playback ended early.\n", stderr); return 1; }
+    std::puts("Playback complete.");
+    return 0;
+}
+
 // =============================================================================
 //  12. MAIN
 // =============================================================================
@@ -2160,5 +2305,18 @@ int main(int argc, char** argv) {
     }
     if (cmd == "--test") return selfTest(specs);
     if (cmd == "--version") { std::puts("firing-order 1.1.1"); return 0; }
+    if (cmd == "--machine-version" && argc == 2) { std::puts("3"); return 0; }
+    if (cmd == "--control" && argc == 2) return runControl(specs);
+    if (cmd == "--play" && argc == 6) {
+        std::istringstream in(std::string(argv[2]) + " " + argv[3] + " " + argv[4] + " " + argv[5]);
+        int n, mic; double seconds, volume; std::string extra;
+        if (!(in >> n >> seconds >> mic >> volume) || in >> extra || n < 1 ||
+            n > static_cast<int>(specs.size()) || !(seconds >= 0.5 && seconds <= 15) ||
+            mic < 0 || mic > 2 || !(volume >= 0.001 && volume <= 0.5)) {
+            std::fputs("Expected --play <engine> <seconds 0.5-15> <mic 0-2> <volume 0.001-0.5>.\n", stderr);
+            return 1;
+        }
+        return playDemo(specs[n - 1], seconds, mic, volume);
+    }
     return usage(cmd == "--help" || cmd == "-h" ? 0 : 1);
 }
