@@ -1607,7 +1607,7 @@ static std::vector<EngineSpec> makeEngines() {
         s.steep = 1.35; s.crackle = 0.85; s.exNoise = 1.3;
         s.runnerLen = 0.24; s.plenum = 4.0; s.ductLen = 0.35;
         s.inLevel = 0.55; s.mechLevel = 0.10; s.gearWhine = 0.25;
-        s.mass = 850; s.vmax = 340; s.gears = 5; s.spread = 2.5; s.shiftTime = 0.09;
+        s.mass = 850; s.vmax = 340; s.gears = 5; s.spread = 3.6; s.shiftTime = 0.09;
         s.grip = 1.35; s.pedalTime = 0.12;
     });
 
