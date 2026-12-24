@@ -295,7 +295,8 @@ public:
     void setTraction(bool on)  { tcOn = on; }
     void toggleIgnition()      { if (ignition) ignition = false; else start(); }
     void setCold(double c)     { cold = c; }                                    // 0 = warmed up, 1 = stood overnight
-    void start()               { ignition = true; starter = 5.0; startT = kickT = 0;
+    void coldStart()           { neutral(); ignition = false; coolT = 0.4; }    // stops first, see warmUp()
+    void start()               { ignition = true; starter = 5.0; startT = kickT = coolT = 0;
                                  catchT = motor.kick ? (cold > 0.5 ? KICK : 0) + 0.06 : 0.35 + motor.wait * cold + 0.30 * grit.uni(); }
     void warmStart()           { ignition = true; catchT = 0; omega = spec.idle * 2 * PI / 60; }
 
@@ -423,7 +424,7 @@ private:
     bool   ignition = false;
     bool   firstFuel = false;
     double cold = 1, startT = -1, catching = 1, goal = 1;              // see warmUp()
-    double catchT = 0, starter = 0, kickT = 0, coasting = 0, fuelCut = 0, limitHold = 0;
+    double catchT = 0, starter = 0, kickT = 0, coolT = 0, coasting = 0, fuelCut = 0, limitHold = 0;
     bool   settling = false;                      // from cranking until the revs are down or the gas is touched
     bool   limiting = false, overrun = false, cutSpark = false;
     bool   holdRpm = false;
@@ -660,6 +661,7 @@ private:
     // A cold engine catches a few cylinders at a time, flares up, then falls to a fast idle that
     // eases down as it warms. Engines with little room above idle flare less.
     void warmUp() {
+        if (coolT > 0 && omega < 1 && (coolT -= DT) <= 0) { cold = 1; start(); }          // stood still for a moment
         cold += ignition && catchT <= 0 ? -cold * DT / 3.5 : (1 - cold) * DT / 60;
         const double room = clampd((spec.redline / spec.idle - 2) / 7, 0.2, 1);
         catching = goal = 1;
@@ -2137,7 +2139,7 @@ static int runInteractive() {
     // The audio thread owns the running engine. The screen thread hands it commands.
     std::mutex mx;                                       // protects the block below, held only briefly
     std::unique_ptr<Engine> incoming, outgoing;
-    int cmdShift = 0; bool cmdIgnition = false, cmdAuto = false;
+    int cmdShift = 0; bool cmdIgnition = false, cmdCold = false, cmdAuto = false;
     Telemetry shown; std::vector<float> recorded; bool recording = false;
     std::atomic<double> thrCmd{0}, brakeCmd{0}, clutchCmd{0}, cpu{0};
     std::atomic<bool> autoOn{false}, autoGear{false}, traction{true}, tooFast{false};
@@ -2156,6 +2158,7 @@ static int runInteractive() {
             if (incoming && !outgoing) next = std::move(incoming);
             if (cmdShift) { if (running->userShift(cmdShift) == Engine::Shift::TooFast) tooFast = true; cmdShift = 0; }
             if (cmdIgnition) { running->toggleIgnition(); cmdIgnition = false; }
+            if (cmdCold) { running->coldStart(); cmdCold = false; }
             if (cmdAuto) { cmdAuto = false; driver.reset(); if (!autoOn) running->neutral(); }
         }
         if (autoOn) driver.drive(*running, frames / static_cast<double>(RATE));
@@ -2211,6 +2214,7 @@ static int runInteractive() {
             else if (k == 'x') { std::lock_guard<std::mutex> l(mx); cmdShift = 1; }
             else if (k == 'z') { std::lock_guard<std::mutex> l(mx); cmdShift = -1; }
             else if (k == 'e') { std::lock_guard<std::mutex> l(mx); cmdIgnition = true; }
+            else if (k == 'k') { autoOn = false; latched = 0; say("Cold start: the engine stops first"); std::lock_guard<std::mutex> l(mx); cmdCold = true; }
             else if (k == 'a') { autoOn = !autoOn; std::lock_guard<std::mutex> l(mx); cmdAuto = true; }
             else if (k == 'g') { autoGear = !autoGear; say(autoGear ? "Automatic gearbox: just use the gas and brake" : "Manual gearbox: X shifts up, Z shifts down"); }
             else if (k == 't') { traction = !traction; say(traction ? "Traction control on" : "Traction control off: expect wheelspin"); }
@@ -2231,7 +2235,7 @@ static int runInteractive() {
         }
         if (want != current) {
             current = want; latched = 0;
-            auto e = std::make_unique<Engine>(specs[current]); e->setCold(0); e->start();
+            auto e = std::make_unique<Engine>(specs[current]); e->setCold(0); e->start();     // K plays the cold start
             std::lock_guard<std::mutex> l(mx); incoming = std::move(e);
         }
         thrCmd = std::max({con.gasLevel(), latched, blip > 0 ? 0.85 : 0.0});
@@ -2288,7 +2292,7 @@ static int runInteractive() {
         put("");
         put("  \x1b[1mW\x1b[0m/\u2191 gas  \x1b[1mS\x1b[0m/\u2193 brake  \x1b[1mV\x1b[0m clutch  \x1b[1mSpace\x1b[0m blip  \x1b[1m0-9\x1b[0m hold throttle  \x1b[1mX\x1b[0m/\x1b[1mZ\x1b[0m gear up/down");
         put("  \x1b[1mG\x1b[0m automatic gearbox  \x1b[1mT\x1b[0m traction control  \x1b[1mE\x1b[0m ignition  \x1b[1mA\x1b[0m auto-drive");
-        put("  \x1b[1m\u2190 \u2192\x1b[0m engine  \x1b[1mC\x1b[0m mic  \x1b[1mR\x1b[0m record  \x1b[1m+/-\x1b[0m volume  \x1b[1mQ\x1b[0m quit");
+        put("  \x1b[1m\u2190 \u2192\x1b[0m engine  \x1b[1mK\x1b[0m cold start  \x1b[1mC\x1b[0m mic  \x1b[1mR\x1b[0m record  \x1b[1m+/-\x1b[0m volume  \x1b[1mQ\x1b[0m quit");
         std::string warn = cpu > 0.9 ? "This computer cannot keep up; build with optimisation (-O2)" : "";
         o += "  \x1b[38;5;214m" + (T < noteUntil ? note : warn) + "\x1b[0m\x1b[K\x1b[J";
         screenWrite(o);

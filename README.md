@@ -26,7 +26,7 @@ Get your system's file from the [latest release](https://github.com/Meenic/firin
 |---|---|
 | **Pedals** | `W` or `↑` gas, `S` or `↓` brake, `V` clutch, `Space` blips the throttle, `0`-`9` hold it at a set position, from closed to full |
 | **Gears** | `X` up, `Z` down, `G` automatic gearbox |
-| **Engine** | `←` `→` change engine, `E` ignition |
+| **Engine** | `←` `→` change engine, `E` ignition, `K` cold start |
 | **Sound** | `C` moves the microphone (outside, engine bay, cabin), `+` `-` volume, `R` records to a WAV file |
 | **Other** | `A` drives itself, `T` traction control, `Q` quit |
 
