@@ -447,7 +447,7 @@ private:
     Biquad cheeks;
 
     Biquad res[3], cog[3];
-    double grind = 0, pullAvg = 8, tooth = 0, thud = 0, whirl = 0, phWhirl = 0, breath = 0; OnePole cogLp;     // see starterSound()
+    double grind = 0, pullAvg = 8, tooth = 0, thud = 0, breath = 0; OnePole cogLp;     // see starterSound()
     double tick = 0, ringing = 0; OnePole tickLp, knockHp, mechLp, ringLp1, ringLp2;
 
     double gEx = 1, gIn = 1, gMech = 1;
@@ -757,8 +757,9 @@ private:
         const double steady = 1 - 0.65 * clampd(pPlenum / PATM, 0, 1), luck = clampd(rng.gauss(), -2.5, 2.5), least = plain ? 0 : 1 - loose;
         const double vary = spec.kind == Kind::Rotary ? 0 : 0.14 * least;              // more would stall the Rotary
         eff = 1 - 0.45 * dil + (std::max(vary, spec.burnVar * steady * 1.4) + 0.16 * dil + 0.10 * cold) * luck;
+        bool cough = false;                                              // a cold misfire, too weak to pop
         bool fire = spark && !(rng.uni() < (dil - 0.62) * 0.9) && !(rng.uni() < tcCut * 0.5)
-                    && !(startT >= 0 && rng.uni() < 0.55 * (1 - catching) + 0.05 * cold);
+                    && !(cough = startT >= 0 && rng.uni() < 0.55 * (1 - catching) + 0.05 * cold);
 
         if (fire && fuelCut > 0) {
             // For a second after lifting, a crackle tune fires a few cylinders very late, straight into the exhaust.
@@ -767,7 +768,7 @@ private:
             else if (rng.uni() < fuelCut) { banks[c.s.bank].fuel += c.mf * crackle * 0.6; return; }
         }
         if (!fire) {
-            if (startT < 0) banks[c.s.bank].fuel += c.mf * (0.25 + spec.crackle);        // unburnt mixture leaves
+            if (startT < 0 || (startT > 0 && thrLP > 0.05 && !cough)) banks[c.s.bank].fuel += c.mf * (0.25 + spec.crackle);        // unburnt mixture leaves
             return;
         }
         c.Q = c.mf * fuelMix * clampd(eff, 0.1, 1.25) * c.trim * idleSpark;
@@ -1177,16 +1178,16 @@ private:
     }
     // Four kinds of starter, then fitted to the engine. Wait: extra seconds of cold cranking. Pitch: how
     // bright the gears are. Lug: how much each compression slows it. Kick: no motor, a boot on a lever.
-    struct Starter { double turn = 1, wait = 0.35, pitch = 1, lug = 0.6, whine = 0; bool kick = false; double teeth = 130, tone = 0.4; };
+    struct Starter { double turn = 1, wait = 0.35, pitch = 1, lug = 0.6; bool kick = false; double teeth = 130, tone = 0.4; };
     Starter motor;
     static constexpr double KICK = 0.80;                                   // seconds from one kick to the next
     Starter pickStarter() const {
         Starter m;
         const double each = spec.litres / static_cast<double>(spec.cyl.size());
         if (spec.flap)                           m.wait = 0;
-        else if (spec.propeller)                 m = {0.42, 1.00, 1.15, 0.6, 1};           // inertia starter: a spinning weight runs down
+        else if (spec.propeller)                 m = {0.42, 1.00, 1.15};                   // inertia starter, very slow
         else if (spec.diesel && spec.litres > 6) m = {0.72, 0.55, 1.20, 0.3};              // big geared starter
-        else if (spec.kind == Kind::TwoStroke)   m = {1.70, 0.00, 0.60, 0.6, 0, true};
+        else if (spec.kind == Kind::TwoStroke)   m = {1.70, 0.00, 0.60, 0.6, true};
         else {
             if (spec.mass < 450)                 m = {1.20, 0.05, 1.20};                   // motorbike
             // High compression and big cylinders are harder to turn.
@@ -1205,7 +1206,7 @@ private:
     // the motor strains into every compression, then runs on until the next one.
     double starterSound() {
         const bool on = cranking() && !spec.flap;
-        if (on && grind < 1e-3) { thud = whirl = 1; pullAvg = 45 * motor.turn; }                                 // the pinion slams into mesh
+        if (on && grind < 1e-3) { thud = 1; pullAvg = 45 * motor.turn; }                                 // the pinion slams into mesh
         grind += ((on ? 1 : 0) - grind) * DT * (on ? 40 : 25);
         if (grind < 1e-3) return 0;
         const double pull = std::max(0.0, starterFree() - omega);
@@ -1217,11 +1218,7 @@ private:
         tooth -= tooth * DT * 1100;
         thud -= thud * DT * 45;
         const double x = cogLp.lp((tooth * (motor.tone + grit.bi()) + 0.55 * grit.bi()) * strain + 0.15 * thud * grit.bi());
-        double y = cog[0].run(x) + cog[1].run(x) * 0.9 + cog[2].run(x) * 0.7;
-        if (motor.whine > 0) {
-            whirl -= whirl * DT * 0.18; phWhirl += 800 * whirl * DT; phWhirl -= std::floor(phWhirl);
-            y += motor.whine * 0.10 * (std::sin(2 * PI * phWhirl) + 0.4 * std::sin(4 * PI * phWhirl)) * (0.6 + 0.4 * strain);
-        }
+        const double y = cog[0].run(x) + cog[1].run(x) * 0.9 + cog[2].run(x) * 0.7;
         return grind * 0.46 * y;
     }
     double starterFree() const { return motor.turn * (33.75 - 10.5 * cold); }           // rad/s, slower when cold
