@@ -1,0 +1,732 @@
+:root {
+  --bg: #0a0c0e;
+  --surface: #12161b;
+  --surface-2: #181d24;
+  --border: #252e38;
+  --border-strong: #35414f;
+  --text: #e6eaee;
+  --muted: #8b949e;
+  --dim: #5d6670;
+  --green: #58de84;
+  --amber: #f2a93b;
+  --red: #ef4444;
+  --blue: #0e63bf;
+  --blue-soft: #4c9eff;
+  --track: #2e3236;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  -webkit-font-smoothing: antialiased;
+  min-height: 100%;
+}
+
+button { font: inherit; color: inherit; }
+.hidden { display: none !important; }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+.app {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 18px max(20px, env(safe-area-inset-right)) max(22px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Cruise mode uses near-full viewport width so driving dominates */
+body.mode-cruise .app {
+  max-width: 1440px;
+  padding: 10px max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  gap: 8px;
+}
+
+/* Minimal top bar (zero box border/shadow in TUI mode) */
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.brand {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+}
+
+.brand-title {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #f4f7f9;
+}
+
+.brand-sub {
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 0.85rem;
+}
+
+.top-cpu {
+  color: var(--dim);
+  font-size: 0.78rem;
+}
+
+body.mode-tui .top-cpu { display: none; }
+
+.mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mode-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 2px 4px;
+  font-weight: 600;
+}
+.mode-btn:hover { color: var(--text); }
+.mode-btn.active {
+  color: #ffffff;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-color: var(--blue-soft);
+  text-decoration-thickness: 2px;
+}
+.mode-sep { color: var(--dim); }
+
+.audio-btn {
+  border: 0;
+  background: var(--green);
+  color: #08120c;
+  font-weight: 700;
+  font-size: 0.8rem;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+.audio-btn:hover { background: #72ea99; }
+.audio-btn.running {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid #2e343c;
+}
+.audio-btn.running:hover { color: var(--text); }
+
+/* ===================== MODE 1: PURE FLAT TERMINAL TUI ===================== */
+.tui-screen {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  font-size: 0.96rem;
+  line-height: 1.48;
+  max-width: 960px;
+}
+
+/* Column-major 21-engine list, solid blue highlight bar, ZERO borders or radii */
+.tui-engines {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: repeat(var(--engine-rows, 7), auto);
+  grid-auto-flow: column;
+  column-gap: 24px;
+  margin-top: 6px;
+  margin-bottom: 18px;
+}
+
+.tui-eng-row {
+  border: 0;
+  background: transparent;
+  color: #cfd6dc;
+  text-align: left;
+  padding: 1px 10px 1px 6px;
+  cursor: pointer;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tui-eng-row:hover {
+  background: #171b20;
+  color: #ffffff;
+}
+.tui-eng-row.active {
+  background: var(--blue);
+  color: #ffffff;
+}
+
+.tui-eng-idx {
+  display: inline-block;
+  width: 22px;
+  text-align: right;
+  color: #8b949e;
+  flex-shrink: 0;
+}
+.tui-eng-row.active .tui-eng-idx { color: #e8f1fb; }
+
+.tui-eng-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tui-blurb {
+  margin: 0 0 12px;
+  color: var(--muted);
+}
+
+/* Bare flat terminal block bars */
+.tui-bar-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 2px;
+}
+
+.tui-rpm-num {
+  width: 58px;
+  text-align: right;
+  font-weight: 700;
+  color: #f4f7f9;
+  flex-shrink: 0;
+}
+
+.tui-g-num {
+  width: 58px;
+  text-align: right;
+  color: #dce2e8;
+  flex-shrink: 0;
+}
+
+.tui-unit {
+  width: 30px;
+  color: #cfd6dc;
+  flex-shrink: 0;
+}
+
+.tui-track {
+  position: relative;
+  background: var(--track);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.tui-track-rpm {
+  width: min(560px, calc(100% - 190px));
+  height: 18px;
+}
+
+.tui-track-g {
+  width: min(560px, calc(100% - 190px));
+  height: 11px;
+}
+
+.tui-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0%;
+  will-change: width;
+}
+
+.tui-fill-rpm {
+  background: linear-gradient(90deg, var(--green) 0%, var(--green) 74%, var(--amber) 87%, var(--red) 100%);
+}
+
+.tui-fill-pos { left: 50%; background: var(--green); }
+.tui-fill-neg { left: auto; right: 50%; background: var(--amber); }
+.tui-peak { position: absolute; top: 0; bottom: 0; width: 2px; opacity: 0; background: #e8f5ee; }
+.tui-g-mid { position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: #8f969e; }
+
+.tui-badge {
+  font-weight: 700;
+  min-width: 72px;
+  flex-shrink: 0;
+}
+.tui-badge.shift { color: var(--green); }
+.tui-badge.limit { color: var(--red); }
+
+/* Single inline gas / brake / clutch line */
+.tui-pedals-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+  margin-bottom: 2px;
+  flex-wrap: wrap;
+}
+
+.tui-pedal-lbl { color: #d6dde3; }
+.tui-track-gas { width: min(260px, 34vw); height: 15px; }
+.tui-track-brake { width: min(124px, 18vw); height: 15px; }
+.tui-track-clutch { width: min(86px, 14vw); height: 15px; }
+
+.tui-fill-green { background: var(--green); }
+.tui-fill-amber { background: var(--amber); }
+.tui-fill-blue { background: var(--blue-soft); }
+
+/* Single-line telemetry */
+.tui-telem-line {
+  display: flex;
+  align-items: baseline;
+  gap: 28px;
+  flex-wrap: wrap;
+  color: #e6eaee;
+  margin-top: 2px;
+}
+.tui-telem-line b { color: #ffffff; font-weight: 700; }
+
+/* Single-line clickable settings */
+.tui-settings-line {
+  display: flex;
+  align-items: baseline;
+  gap: 24px;
+  flex-wrap: wrap;
+  color: var(--muted);
+  margin-top: 1px;
+}
+
+.tui-link {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 0;
+  cursor: pointer;
+}
+.tui-link span { color: #e6eaee; }
+.tui-link:hover, .tui-link:hover span { color: #ffffff; text-decoration: underline; }
+
+.tui-vol-inline { display: inline-flex; align-items: baseline; gap: 6px; }
+.tui-vol-inline span { color: #e6eaee; }
+.tui-cpu-inline { color: var(--dim); font-size: 0.86rem; }
+
+/* Status line */
+.tui-status-line {
+  display: flex;
+  align-items: baseline;
+  gap: 18px;
+  flex-wrap: wrap;
+  min-height: 1.5em;
+  margin-top: 1px;
+  margin-bottom: 18px;
+}
+.tui-state { color: var(--muted); }
+.tui-state.running { color: var(--green); }
+.tui-state.off { color: var(--amber); }
+.tui-state.error { color: var(--red); }
+.tui-rec { color: var(--red); font-weight: 700; }
+.tui-event { color: var(--amber); font-weight: 700; }
+.tui-event.danger { color: var(--red); }
+.tui-event.muted { color: var(--muted); font-weight: 400; }
+.tui-note { color: var(--amber); }
+
+/* Bare bold-key legend (clickable) */
+.tui-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.9rem;
+  color: #aeb6be;
+}
+.tui-legend > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 18px;
+}
+.tui-key-item {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: #aeb6be;
+  cursor: pointer;
+}
+.tui-key-item:hover { color: #ffffff; text-decoration: underline; }
+.tui-key-item b, .tui-key-static b { color: #f2f5f7; font-weight: 700; }
+
+/* Touch pedals hidden on desktop TUI, shown on mobile only */
+.tui-mobile-pedals {
+  display: none;
+  grid-template-columns: 1.2fr 0.8fr 0.8fr 1.3fr;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+/* Shared touch buttons */
+.touch-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: 7px;
+  padding: 14px 8px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.touch-btn.pressed {
+  background: #283340;
+  border-color: var(--green);
+}
+.touch-gas.pressed { background: rgba(88, 222, 132, 0.24); border-color: var(--green); }
+.touch-brake.pressed { background: rgba(242, 169, 59, 0.24); border-color: var(--amber); }
+
+/* ===================== MODE 2: CLEAN UNOBSTRUCTED 3D CRUISE ===================== */
+.cruise-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cruise-stage {
+  position: relative;
+  width: 100%;
+  height: calc(100vh - 104px);
+  min-height: 440px;
+  max-height: 760px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid #222a33;
+  background: #0a0c0f;
+}
+
+#cruise-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* Slim floating top-left pills */
+.hud-top-left {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  max-width: calc(100% - 112px);
+  pointer-events: none;
+}
+
+.hud-pill {
+  background: rgba(10, 12, 15, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #b7c0c9;
+  font-size: 0.72rem;
+  padding: 3px 8px;
+  border-radius: 5px;
+}
+.hud-zone { color: #f2f5f7; font-weight: 700; }
+.hud-pill.grade-up { color: var(--green); }
+.hud-pill.grade-down { color: #7cc4ff; }
+.hud-pill.echo-active { color: var(--amber); border-color: rgba(242, 169, 59, 0.5); }
+
+/* Floating 21-engine custom drawer */
+.cruise-drawer {
+  position: absolute;
+  left: 50%;
+  top: 52px;
+  transform: translateX(-50%);
+  width: min(760px, calc(100% - 24px));
+  background: rgba(12, 15, 19, 0.96);
+  border: 1px solid #2c3540;
+  border-radius: 8px;
+  padding: 10px 12px;
+  z-index: 20;
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.65);
+}
+
+.drawer-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.drawer-close {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.drawer-close:hover { color: #fff; }
+
+.drawer-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: repeat(var(--engine-rows, 7), auto);
+  grid-auto-flow: column;
+  gap: 2px 12px;
+}
+
+.drawer-item {
+  border: 0;
+  background: transparent;
+  color: #cfd6dc;
+  text-align: left;
+  padding: 4px 8px;
+  font-size: 0.78rem;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.drawer-item:hover { background: #1e252e; color: #fff; }
+.drawer-item.active { background: var(--blue); color: #fff; }
+.drawer-item small { color: var(--dim); }
+.drawer-item.active small { color: rgba(255, 255, 255, 0.85); }
+
+/* Auto-fading single-row legend just above the slim HUD */
+.cruise-legend {
+  position: absolute;
+  left: 50%;
+  bottom: 58px;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 12px;
+  font-size: 0.68rem;
+  color: rgba(210, 218, 226, 0.82);
+  background: rgba(10, 12, 15, 0.56);
+  padding: 3px 10px;
+  border-radius: 5px;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: opacity 450ms ease;
+}
+.cruise-legend b { color: #ffffff; }
+.cruise-legend.faded { opacity: 0; }
+.cruise-stage:hover .cruise-legend.faded { opacity: 0.85; }
+
+/* Slim ~46px bottom HUD strip (>82% viewport stays clear) */
+.cruise-hud {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  height: 44px;
+  background: rgba(10, 12, 15, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 7px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  pointer-events: none;
+  backdrop-filter: blur(4px);
+  transition: opacity 150ms ease;
+}
+.cruise-hud.hidden-hud { opacity: 0; }
+
+.chud-left {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 0.76rem;
+  flex-shrink: 0;
+  max-width: 240px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.chud-num { color: var(--blue-soft); font-weight: 700; }
+.chud-name { font-weight: 700; color: #f2f5f7; }
+.chud-event { color: var(--amber); font-size: 0.68rem; font-weight: 700; }
+
+.chud-center {
+  flex: 1;
+  min-width: 100px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.chud-rpm {
+  width: 48px;
+  text-align: right;
+  font-size: 0.88rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.chud-tach-track {
+  position: relative;
+  flex: 1;
+  height: 9px;
+  background: #272b30;
+  border-radius: 2px;
+  overflow: hidden;
+}
+.chud-tach-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0%;
+  background: linear-gradient(90deg, var(--green) 0%, var(--green) 74%, var(--amber) 87%, var(--red) 100%);
+}
+.chud-tach-red {
+  position: absolute;
+  top: 0; bottom: 0; right: 0;
+  width: 10%;
+  background: rgba(239, 68, 68, 0.22);
+  border-left: 1px solid rgba(239, 68, 68, 0.75);
+}
+.chud-shift {
+  width: 48px;
+  font-size: 0.64rem;
+  font-weight: 700;
+  color: var(--green);
+  text-align: center;
+  flex-shrink: 0;
+}
+.chud-shift.limit { color: var(--red); }
+
+.chud-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.chud-gear {
+  min-width: 30px;
+  height: 28px;
+  border-radius: 4px;
+  background: var(--blue);
+  color: #fff;
+  font-weight: 800;
+  font-size: 0.95rem;
+  display: grid;
+  place-items: center;
+  padding: 0 5px;
+}
+.chud-val {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  font-size: 0.85rem;
+}
+.chud-val small { font-size: 0.64rem; color: var(--muted); }
+
+/* Slim Cruise action bar */
+.cruise-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cbar-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.cbtn {
+  border: 1px solid #28303a;
+  background: #13171c;
+  color: var(--muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.cbtn:hover { background: #1c222a; color: #fff; }
+.cbtn.active { background: rgba(88, 222, 132, 0.14); border-color: rgba(88, 222, 132, 0.45); color: #a7f3c0; }
+.cbtn.recording { background: rgba(239, 68, 68, 0.2); border-color: rgba(239, 68, 68, 0.5); color: #fca5a5; }
+.cbtn-engine { color: #f2f5f7; min-width: 158px; text-align: left; }
+
+/* Optional Cruise touch deck (hidden on desktop by default) */
+.cruise-deck {
+  display: grid;
+  grid-template-columns: 1fr 1.1fr 1fr;
+  gap: 8px;
+}
+.cruise-deck.hidden-deck { display: none; }
+.deck-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.deck-mid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+
+/* Responsive mobile layout */
+@media (max-width: 760px) {
+  .app, body.mode-cruise .app {
+    padding: 12px max(12px, env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  }
+  .brand-sub { display: none; }
+  .tui-engines {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: none;
+    grid-auto-flow: row;
+    column-gap: 10px;
+  }
+  .tui-track-rpm, .tui-track-g { width: calc(100% - 125px); }
+  .tui-mobile-pedals { display: grid; }
+  .drawer-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: none;
+    grid-auto-flow: row;
+    max-height: 240px;
+    overflow-y: auto;
+  }
+  .cruise-stage { height: 52vh; min-height: 300px; }
+  .cruise-legend { display: none; }
+  .chud-hide-sm { display: none; }
+  .chud-left { max-width: 112px; }
+  .chud-shift { display: none; }
+  .cruise-deck { grid-template-columns: 1fr 1fr; }
+  .deck-mid { grid-column: 1 / -1; order: 3; }
+  .top-cpu { display: none; }
+}
+
+@media (max-width: 520px) {
+  .topbar { gap: 8px 12px; }
+  .topbar-right { flex: 1 1 100%; justify-content: space-between; gap: 8px; }
+  .mode-btn { padding: 7px 6px; }
+  .audio-btn { min-height: 36px; padding: 6px 14px; }
+  .tui-engines {
+    grid-template-columns: 1fr;
+    grid-template-rows: none;
+    grid-auto-flow: row;
+    grid-auto-rows: max-content;
+    align-content: start;
+    max-height: 220px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .tui-pedals-line .tui-track-clutch, .tui-pedals-line .tui-pedal-lbl:nth-of-type(3) { display: none; }
+  .tui-legend { font-size: 0.78rem; }
+  .drawer-grid { grid-template-columns: 1fr; }
+  .hud-top-left { max-width: calc(100% - 80px); }
+}
+
+@media (max-width: 360px) {
+  .cruise-hud { gap: 8px; padding: 0 8px; }
+  .chud-left { max-width: 72px; }
+  .chud-center { min-width: 40px; gap: 5px; }
+  .chud-rpm { width: 36px; font-size: 0.8rem; }
+  .chud-right { gap: 8px; }
+}

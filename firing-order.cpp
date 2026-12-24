@@ -47,6 +47,8 @@
     #pragma comment(lib, "winmm.lib")
     #pragma comment(lib, "user32.lib")
   #endif
+#elif defined(__EMSCRIPTEN__)
+  #include <emscripten/emscripten.h>
 #else
   #include <dlfcn.h>
   #include <fcntl.h>
@@ -71,7 +73,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#if !defined(__EMSCRIPTEN__)
 #include <filesystem>
+#endif
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -97,11 +101,13 @@ static double smooth01(double x) { x = clampd(x, 0, 1); return x * x * (3 - 2 * 
 static double lpCoef(double fc, double sr = SR) { return 1.0 - std::exp(-2 * PI * fc / sr); }
 
 // Very small numbers make CPUs crawl; tell the CPU to round them to zero.
+#if !defined(__EMSCRIPTEN__)
 static void flushDenormals() {
 #ifdef HAS_SSE
     _mm_setcsr(_mm_getcsr() | 0x8040);
 #endif
 }
+#endif
 
 struct Rng {
     uint32_t s = 0x9E3779B9u;
@@ -290,6 +296,9 @@ public:
     void setClutch(double c)   { clutchTarget = clampd(c, 0, 1); }              // 1 = pedal pushed down
     void setAutomatic(bool on) { automatic = on && !spec.propeller; }
     void setTraction(bool on)  { tcOn = on; }
+#if defined(__EMSCRIPTEN__)
+    void setGrade(double g)    { roadGrade = clampd(g, -0.22, 0.22); }
+#endif
     void toggleIgnition()      { if (ignition) ignition = false; else start(); }
     void start()               { ignition = true; starter = 5.0; catchT = 0.45 + 0.5 * rng.uni(); }
     void warmStart()           { ignition = true; catchT = 0; omega = spec.idle * 2 * PI / 60; }
@@ -407,6 +416,9 @@ private:
     double shiftT = 0, bite = 1, twist = 0, shaftT = 0, autoWait = 0, userHold = 0, matchedT = 0;
     // car
     double vel = 0, accel = 0, wheel = 0, slip = 0, tyreF = 0, gTop = 1, tcCut = 0, tcHeld = 0, showT = 0;
+#if defined(__EMSCRIPTEN__)
+    double roadGrade = 0;
+#endif
     bool   tcOn = true;
     double bovPhase = 0, bovT = 0, bovAmp = 0, lastThr = 0;
     double phTurbo = 0, phBlower = 0, phGear = 0, phStart = 0, phProp = 0;
@@ -1036,7 +1048,11 @@ private:
         const double top = spec.vmax / 3.6, dragK = peakTorque * 0.85 * gTop / (top * top);
         const double before = vel;
         wheel += DT / mw * (drive - tyreF - 0.35 * stop * clampd(wheel * 8, 0, 1));
-        vel   += DT / m * (tyreF - 0.65 * stop * clampd(vel * 8, 0, 1) - 0.12 * m * clampd(vel * 4, 0, 1) - dragK * vel * vel);
+        vel   += DT / m * (tyreF - 0.65 * stop * clampd(vel * 8, 0, 1) - 0.12 * m * clampd(vel * 4, 0, 1) - dragK * vel * vel
+#if defined(__EMSCRIPTEN__)
+                           - m * 9.81 * roadGrade
+#endif
+                           );
         if (wheel < 0) wheel = 0;
         if (vel < 0) vel = 0;
         accel += ((vel - before) / DT - accel) * DT * 12;                  // smoothed for the g-meter
@@ -1421,7 +1437,9 @@ static std::vector<EngineSpec> makeEngines() {
 // =============================================================================
 
 enum class Mic { Outside = 0, EngineBay = 1, Cabin = 2 };
+#if !defined(__EMSCRIPTEN__)
 static const char* micName(int m) { return m == 0 ? "Outside" : (m == 1 ? "Engine bay" : "Cabin"); }
+#endif
 
 class Studio {
 public:
@@ -1588,6 +1606,7 @@ private:
 //  8. WAV FILES
 // =============================================================================
 
+#if !defined(__EMSCRIPTEN__)
 class WavWriter {
 public:
     bool open(const std::string& path) {
@@ -1640,11 +1659,13 @@ static bool renderFile(const EngineSpec& spec, const std::string& path, double s
     std::printf("%-22s -> %s   (peak %.0f rpm, %.0f kW)\n", spec.name.c_str(), path.c_str(), peakRpm, peakKw);
     return true;
 }
+#endif
 
 // =============================================================================
 //  9. LIVE AUDIO OUTPUT: talks straight to the operating system
 // =============================================================================
 
+#if !defined(__EMSCRIPTEN__)
 using FillFn = std::function<void(float* stereo, int frames)>;
 constexpr int BLOCK = 512;
 
@@ -1764,11 +1785,13 @@ private:
     std::thread th; std::atomic<bool> run{false}; FillFn fill;
 };
 #endif
+#endif
 
 // =============================================================================
 //  10. KEYBOARD AND SCREEN
 // =============================================================================
 
+#if !defined(__EMSCRIPTEN__)
 // Send a UTF-8 string to the terminal in one go.
 static void screenWrite(const std::string& s) {
 #if defined(_WIN32)
@@ -1924,11 +1947,392 @@ static std::string gMeter(double g, int width) {
     }
     return s + "\x1b[0m";
 }
+#endif
 
 // =============================================================================
 //  11. THE INTERACTIVE PROGRAM
 // =============================================================================
 
+#if defined(__EMSCRIPTEN__)
+// WebAssembly interface: single-threaded, driven from an AudioWorklet.
+struct WorldAcoustics {
+    static constexpr int MAX_D = 16384;
+    static constexpr int WALL_D = 2048;
+    static constexpr int DOP_D = 32768;
+    static constexpr int D_MASK = DOP_D - 1;
+    static constexpr int W_MASK = WALL_D - 1;
+
+    float dL[4][MAX_D]{}, dR[4][MAX_D]{};
+    int dlL[4]{2736, 3792, 5424, 7248};   // 57, 79, 113, 151 ms at 48 kHz
+    int dlR[4]{2928, 4128, 5760, 7680};   // slight stereo offset for wide concrete tunnel
+    int w = 0;
+    double lpL[4]{}, lpR[4]{}, hpL = 0, hpR = 0;
+
+    float wL[WALL_D]{}, wR[WALL_D]{};
+    int ww = 0;
+
+    float dopL[DOP_D]{}, dopR[DOP_D]{};
+    int dw = 0;
+    double dopLag = 600.0, dopGain = 1.0, dopPan = 0.0, dopLpL = 0, dopLpR = 0, dopAirA = 1.0;
+
+    double grade = 0, tunnel = 0, wall = 0;
+    double curTunnel = 0, curWall = 0, curFlyby = 0;
+    int flybyActive = 0;
+    double targetDist = 8.0, targetPan = 0.0;
+
+    void reset() {
+        std::memset(dL, 0, sizeof dL); std::memset(dR, 0, sizeof dR);
+        std::memset(wL, 0, sizeof wL); std::memset(wR, 0, sizeof wR);
+        std::memset(dopL, 0, sizeof dopL); std::memset(dopR, 0, sizeof dopR);
+        for (int i = 0; i < 4; ++i) lpL[i] = lpR[i] = 0;
+        hpL = hpR = dopLpL = dopLpR = 0;
+        curTunnel = curWall = curFlyby = 0;
+        dopLag = 600.0; dopGain = 1.0; dopPan = 0.0; dopAirA = 1.0;
+    }
+
+    static double softClip(double x) {
+        const double a = std::fabs(x);
+        if (a <= 0.72) return x;
+        const double y = 0.72 + 0.26 * std::tanh((a - 0.72) / 0.26);
+        return x < 0 ? -y : y;
+    }
+
+    void process(float* buf, int frames) {
+        const double dampA = lpCoef(2800.0, RATE);
+        const double hpA = lpCoef(105.0, RATE);
+        const double wantLag = clampd(targetDist / 343.0 * RATE, 128.0, DOP_D - 64.0);
+        const double wantGain = flybyActive ? clampd(10.0 / (10.0 + targetDist * 0.36), 0.14, 1.05) : 1.0;
+        const double wantPan = flybyActive ? clampd(targetPan, -0.85, 0.85) : 0.0;
+        const double airHz = flybyActive ? clampd(16500.0 - targetDist * 165.0, 2400.0, 16500.0) : 19000.0;
+        const double wantAirA = lpCoef(airHz, RATE);
+        const double wantFb = flybyActive ? 1.0 : 0.0;
+
+        for (int n = 0; n < frames; ++n) {
+            curTunnel += 0.0005 * (tunnel - curTunnel);
+            curWall += 0.0008 * (wall - curWall);
+            curFlyby += 0.0012 * (wantFb - curFlyby);
+            dopLag += 0.0009 * (wantLag - dopLag);
+            dopGain += 0.0015 * (wantGain - dopGain);
+            dopPan += 0.0020 * (wantPan - dopPan);
+            dopAirA += 0.0020 * (wantAirA - dopAirA);
+
+            double L = buf[2 * n];
+            double R = buf[2 * n + 1];
+
+            // Roadside flyby Doppler delay line + air absorption + stereo pan
+            dopL[dw & D_MASK] = static_cast<float>(L);
+            dopR[dw & D_MASK] = static_cast<float>(R);
+            if (curFlyby > 0.001) {
+                const int i = static_cast<int>(dopLag);
+                const double frac = dopLag - i;
+                double fL = dopL[(dw - i) & D_MASK] * (1.0 - frac) + dopL[(dw - i - 1) & D_MASK] * frac;
+                double fR = dopR[(dw - i) & D_MASK] * (1.0 - frac) + dopR[(dw - i - 1) & D_MASK] * frac;
+                dopLpL += dopAirA * (fL - dopLpL);
+                dopLpR += dopAirA * (fR - dopLpR);
+                const double mono = 0.5 * (dopLpL + dopLpR);
+                const double pL = std::sqrt(0.5 * (1.0 - dopPan));
+                const double pR = std::sqrt(0.5 * (1.0 + dopPan));
+                fL = (dopLpL * 0.45 + mono * 0.55) * pL * 1.32 * dopGain;
+                fR = (dopLpR * 0.45 + mono * 0.55) * pR * 1.32 * dopGain;
+                L = L * (1.0 - curFlyby) + fL * curFlyby;
+                R = R * (1.0 - curFlyby) + fR * curFlyby;
+            }
+            ++dw;
+
+            if (curTunnel < 0.001 && curWall < 0.001) {
+                buf[2 * n] = static_cast<float>(softClip(L));
+                buf[2 * n + 1] = static_cast<float>(softClip(R));
+                continue;
+            }
+
+            // Early wall / cliff slap reflections (14 ms & 23 ms)
+            wL[ww & W_MASK] = static_cast<float>(L);
+            wR[ww & W_MASK] = static_cast<float>(R);
+            const double wallTapL = wL[(ww - 672) & W_MASK] * 0.55 + wR[(ww - 1104) & W_MASK] * 0.35;
+            const double wallTapR = wR[(ww - 768) & W_MASK] * 0.55 + wL[(ww - 1190) & W_MASK] * 0.35;
+            ++ww;
+
+            // Concrete tunnel 4-line stereo feedback delay network
+            hpL += hpA * (L - hpL);
+            hpR += hpA * (R - hpR);
+            const double inL = (L - hpL) * 0.55;
+            const double inR = (R - hpR) * 0.55;
+
+            double rL[4], rR[4], sumL = 0, sumR = 0;
+            const double fb = 0.68 + 0.14 * curTunnel;
+            for (int k = 0; k < 4; ++k) {
+                const int idxL = (w - dlL[k]) & (MAX_D - 1);
+                const int idxR = (w - dlR[k]) & (MAX_D - 1);
+                lpL[k] += dampA * (dL[k][idxL] - lpL[k]);
+                lpR[k] += dampA * (dR[k][idxR] - lpR[k]);
+                rL[k] = lpL[k] * fb;
+                rR[k] = lpR[k] * fb;
+                sumL += rL[k];
+                sumR += rR[k];
+            }
+            const int wi = w & (MAX_D - 1);
+            for (int k = 0; k < 4; ++k) {
+                const double sgn = (k & 1) ? 1.0 : -1.0;
+                dL[k][wi] = static_cast<float>(inL * 0.5 + inR * 0.18 * sgn + rL[k] - 0.5 * sumL);
+                dR[k][wi] = static_cast<float>(inR * 0.5 + inL * 0.18 * sgn + rR[k] - 0.5 * sumR);
+            }
+            ++w;
+
+            const double wetL = (rL[0] + rL[2] - rL[1] + rR[3] * 0.45) * 0.42;
+            const double wetR = (rR[0] + rR[2] - rR[1] + rL[3] * 0.45) * 0.42;
+            const double outL = L * (1.0 - 0.12 * curTunnel) + wallTapL * (0.28 * curWall) + wetL * (0.85 * curTunnel);
+            const double outR = R * (1.0 - 0.12 * curTunnel) + wallTapR * (0.28 * curWall) + wetR * (0.85 * curTunnel);
+            buf[2 * n] = static_cast<float>(softClip(outL));
+            buf[2 * n + 1] = static_cast<float>(softClip(outR));
+        }
+    }
+};
+
+struct WebState {
+    std::vector<EngineSpec> specs;
+    Studio studio;
+    WorldAcoustics world;
+    std::unique_ptr<Engine> engine;
+    AutoDriver driver;
+    int current = 0;
+    int pending = -1;
+    bool fadeOut = false;
+    bool buildNext = false;
+    bool autoOn = false;
+    bool autoGear = false;
+    bool traction = true;
+    bool tooFast = false;
+    double gas = 0, brake = 0, clutch = 0, level = 0;
+    Telemetry shown;
+    static constexpr int MAX_FRAMES = 512;
+    float outBuf[MAX_FRAMES * 2]{};
+    double telemBuf[24]{};
+};
+
+static WebState* g_web = nullptr;
+
+extern "C" {
+
+EMSCRIPTEN_KEEPALIVE int fo_load_specs() {
+    if (!g_web) g_web = new WebState();
+    if (g_web->specs.empty()) g_web->specs = makeEngines();
+    return static_cast<int>(g_web->specs.size());
+}
+
+EMSCRIPTEN_KEEPALIVE int fo_init() {
+    fo_load_specs();
+    g_web->current = 0;
+    g_web->pending = -1;
+    g_web->fadeOut = false;
+    g_web->buildNext = false;
+    g_web->autoOn = false;
+    g_web->autoGear = false;
+    g_web->traction = true;
+    g_web->tooFast = false;
+    g_web->gas = g_web->brake = g_web->clutch = g_web->level = 0;
+    g_web->driver.reset();
+    g_web->world.reset();
+    g_web->world.grade = g_web->world.tunnel = g_web->world.wall = 0;
+    g_web->world.flybyActive = 0;
+    g_web->engine = std::make_unique<Engine>(g_web->specs[0]);
+    g_web->engine->start();
+    g_web->shown = g_web->engine->telemetry();
+    return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE int fo_engine_count() {
+    return g_web ? static_cast<int>(g_web->specs.size()) : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE const char* fo_engine_name(int i) {
+    if (!g_web || i < 0 || i >= static_cast<int>(g_web->specs.size())) return "";
+    return g_web->specs[i].name.c_str();
+}
+
+EMSCRIPTEN_KEEPALIVE const char* fo_engine_blurb(int i) {
+    if (!g_web || i < 0 || i >= static_cast<int>(g_web->specs.size())) return "";
+    return g_web->specs[i].blurb.c_str();
+}
+
+EMSCRIPTEN_KEEPALIVE double fo_engine_redline(int i) {
+    if (!g_web || i < 0 || i >= static_cast<int>(g_web->specs.size())) return 7000;
+    return g_web->specs[i].redline;
+}
+
+EMSCRIPTEN_KEEPALIVE double fo_engine_idle(int i) {
+    if (!g_web || i < 0 || i >= static_cast<int>(g_web->specs.size())) return 850;
+    return g_web->specs[i].idle;
+}
+
+EMSCRIPTEN_KEEPALIVE int fo_engine_gears(int i) {
+    if (!g_web || i < 0 || i >= static_cast<int>(g_web->specs.size())) return 6;
+    return g_web->specs[i].gears;
+}
+
+EMSCRIPTEN_KEEPALIVE int fo_engine_is_prop(int i) {
+    if (!g_web || i < 0 || i >= static_cast<int>(g_web->specs.size())) return 0;
+    return g_web->specs[i].propeller ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE int fo_engine_is_flap(int i) {
+    if (!g_web || i < 0 || i >= static_cast<int>(g_web->specs.size())) return 0;
+    return g_web->specs[i].flap ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE void fo_set_engine(int i) {
+    if (!g_web || i < 0 || i >= static_cast<int>(g_web->specs.size())) return;
+    if (i == g_web->current && !g_web->fadeOut && !g_web->buildNext) return;
+    g_web->pending = i;
+    if (!g_web->buildNext) g_web->fadeOut = true;
+}
+
+EMSCRIPTEN_KEEPALIVE void fo_set_pedals(double gas, double brake, double clutch) {
+    if (!g_web) return;
+    g_web->gas = clampd(gas, 0, 1);
+    g_web->brake = clampd(brake, 0, 1);
+    g_web->clutch = clampd(clutch, 0, 1);
+}
+
+EMSCRIPTEN_KEEPALIVE int fo_shift(int dir) {
+    if (!g_web || !g_web->engine) return 1;
+    const auto r = g_web->engine->userShift(dir);
+    if (r == Engine::Shift::TooFast) g_web->tooFast = true;
+    return static_cast<int>(r);
+}
+
+EMSCRIPTEN_KEEPALIVE void fo_toggle_ignition() {
+    if (!g_web || !g_web->engine) return;
+    g_web->engine->toggleIgnition();
+}
+
+EMSCRIPTEN_KEEPALIVE void fo_set_auto_drive(int on) {
+    if (!g_web || !g_web->engine) return;
+    const bool want = on != 0;
+    if (want != g_web->autoOn) {
+        g_web->autoOn = want;
+        g_web->driver.reset();
+        if (!want) g_web->engine->neutral();
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE void fo_set_auto_gear(int on) {
+    if (!g_web) return;
+    g_web->autoGear = on != 0;
+}
+
+EMSCRIPTEN_KEEPALIVE void fo_set_traction(int on) {
+    if (!g_web) return;
+    g_web->traction = on != 0;
+}
+
+EMSCRIPTEN_KEEPALIVE void fo_set_mic(int m) {
+    if (!g_web) return;
+    g_web->studio.mic = static_cast<int>(clampd(m, 0, 2));
+}
+
+EMSCRIPTEN_KEEPALIVE void fo_set_volume(double v) {
+    if (!g_web) return;
+    g_web->studio.volume = clampd(v, 0, 1.5);
+}
+
+EMSCRIPTEN_KEEPALIVE void fo_set_world(double grade, double tunnel, double wall) {
+    if (!g_web) return;
+    g_web->world.grade = clampd(grade, -0.22, 0.22);
+    g_web->world.tunnel = clampd(tunnel, 0, 1);
+    g_web->world.wall = clampd(wall, 0, 1);
+}
+
+EMSCRIPTEN_KEEPALIVE void fo_set_flyby(int active, double dist, double pan) {
+    if (!g_web) return;
+    g_web->world.flybyActive = active ? 1 : 0;
+    g_web->world.targetDist = clampd(dist, 2.5, 160.0);
+    g_web->world.targetPan = clampd(pan, -0.9, 0.9);
+}
+
+EMSCRIPTEN_KEEPALIVE float* fo_get_buffer() {
+    return g_web ? g_web->outBuf : nullptr;
+}
+
+EMSCRIPTEN_KEEPALIVE int fo_render(int frames) {
+    if (!g_web || !g_web->engine) return 0;
+    if (frames < 1) return 0;
+    if (frames > WebState::MAX_FRAMES) frames = WebState::MAX_FRAMES;
+
+    if (g_web->buildNext) {
+        const int idx = g_web->pending;
+        g_web->pending = -1;
+        g_web->buildNext = false;
+        g_web->fadeOut = false;
+        g_web->current = idx;
+        g_web->driver.reset();
+        g_web->engine = std::make_unique<Engine>(g_web->specs[idx]);
+        g_web->engine->start();
+        g_web->engine->setGrade(g_web->world.grade);
+        g_web->level = 0;
+        std::memset(g_web->outBuf, 0, static_cast<size_t>(frames) * 2 * sizeof(float));
+        g_web->shown = g_web->engine->telemetry();
+        return frames;
+    }
+
+    g_web->engine->setGrade(g_web->world.grade);
+    if (g_web->autoOn) g_web->driver.drive(*g_web->engine, frames / static_cast<double>(RATE));
+    else {
+        g_web->engine->setThrottle(g_web->gas);
+        g_web->engine->setBrake(g_web->brake);
+        g_web->engine->setClutch(g_web->clutch);
+        g_web->engine->setAutomatic(g_web->autoGear);
+    }
+    g_web->engine->setTraction(g_web->traction);
+
+    if (g_web->fadeOut) {
+        g_web->studio.render(*g_web->engine, g_web->outBuf, frames, g_web->level, 0.0);
+        g_web->level = 0.0;
+        g_web->fadeOut = false;
+        g_web->buildNext = true;
+    } else {
+        const double to = std::min(1.0, g_web->level + 0.12 * (frames / 512.0));
+        g_web->studio.render(*g_web->engine, g_web->outBuf, frames, g_web->level, to);
+        g_web->level = to;
+    }
+    g_web->world.process(g_web->outBuf, frames);
+    g_web->shown = g_web->engine->telemetry();
+    return frames;
+}
+
+EMSCRIPTEN_KEEPALIVE const double* fo_get_telemetry() {
+    if (!g_web) return nullptr;
+    const Telemetry& t = g_web->shown;
+    double* b = g_web->telemBuf;
+    b[0] = t.rpm;
+    b[1] = t.throttle;
+    b[2] = t.pedal;
+    b[3] = t.brake;
+    b[4] = t.clutch;
+    b[5] = t.map;
+    b[6] = t.boost;
+    b[7] = t.kmh;
+    b[8] = t.kw;
+    b[9] = t.nm;
+    b[10] = t.slip;
+    b[11] = t.g;
+    b[12] = static_cast<double>(t.gear);
+    b[13] = t.running ? 1.0 : 0.0;
+    b[14] = t.limiter ? 1.0 : 0.0;
+    b[15] = t.shifting ? 1.0 : 0.0;
+    b[16] = t.clutchSlip ? 1.0 : 0.0;
+    b[17] = t.traction ? 1.0 : 0.0;
+    b[18] = t.launch ? 1.0 : 0.0;
+    b[19] = t.automatic ? 1.0 : 0.0;
+    b[20] = t.tcOn ? 1.0 : 0.0;
+    b[21] = static_cast<double>(g_web->current);
+    b[22] = g_web->autoOn ? 1.0 : 0.0;
+    b[23] = g_web->tooFast ? 1.0 : 0.0;
+    g_web->tooFast = false;
+    return b;
+}
+
+}  // extern "C"
+#else
 static std::atomic<bool> g_quit{false};
 
 static int runInteractive() {
@@ -2176,3 +2580,4 @@ int main(int argc, char** argv) {
     if (cmd == "--version") { std::puts("firing-order 1.1.1"); return 0; }
     return usage(cmd == "--help" || cmd == "-h" ? 0 : 1);
 }
+#endif

@@ -55,6 +55,8 @@ g++ -O2 -std=c++17 firing-order.cpp -o firing-order -pthread -ldl
 clang++ -O2 -std=c++17 firing-order.cpp -o firing-order -framework AudioToolbox
 # Windows (Visual Studio developer prompt)
 cl /O2 /std:c++17 /EHsc /utf-8 firing-order.cpp
+# WebAssembly (Emscripten, serves web/)
+em++ -O3 -std=c++17 -fno-exceptions -s STANDALONE_WASM=1 --no-entry -s ALLOW_MEMORY_GROWTH=1 -s INITIAL_MEMORY=33554432 firing-order.cpp -o web/firing-order.wasm
 ```
 
 CMake puts the program in `build/`, or in `build\Release\` with Visual Studio. The direct commands put it in the current folder.

@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0a0c0e">
+  <meta name="description" content="Drive 21 physically simulated engines live in your browser in flat TUI terminal mode or 3D Cruise mode using WebAssembly and Web Audio. No audio samples, no third-party libraries.">
+  <title>Firing Order — Live Engine Sound Simulator</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%230a0c0e'/%3E%3Crect x='4' y='19' width='24' height='5' fill='%232e3236'/%3E%3Crect x='4' y='19' width='15' height='5' fill='%2359dc84'/%3E%3Cpath d='M6 14h4l2-5 3 8 2-3h9' fill='none' stroke='%23e8edf0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="mode-tui">
+  <div class="app">
+    <!-- Minimal top bar: flat terminal style in TUI, slim strip in Cruise -->
+    <header class="topbar mono">
+      <div class="brand">
+        <h1 class="brand-title">FIRING ORDER</h1>
+        <span class="brand-sub">simulated live, no samples</span>
+      </div>
+      <nav class="topbar-right" aria-label="Mode and audio">
+        <span id="top-cpu" class="top-cpu">cpu &mdash; &middot; 48 kHz</span>
+        <div class="mode-switch" role="tablist" aria-label="View mode">
+          <button type="button" id="btn-mode-tui" class="mode-btn active" role="tab" aria-selected="true" title="TUI terminal view (M or Tab)">TUI</button>
+          <span class="mode-sep" aria-hidden="true">|</span>
+          <button type="button" id="btn-mode-cruise" class="mode-btn" role="tab" aria-selected="false" title="Cruise 3D world (M or Tab)">Cruise</button>
+        </div>
+        <button type="button" id="btn-audio" class="audio-btn">Start engine</button>
+      </nav>
+    </header>
+
+    <!-- ===================== MODE 1: PURE FLAT TERMINAL TUI ===================== -->
+    <main id="mode-tui" class="tui-screen mono" aria-label="Terminal dashboard">
+      <div id="engine-grid" class="tui-engines" role="listbox" aria-label="Canonical 21 engines"></div>
+
+      <p id="engine-blurb" class="tui-blurb">6.2 L cross-plane, X-pipe, street mufflers</p>
+
+      <div class="tui-bar-line">
+        <span id="rpm-val" class="tui-rpm-num">0</span>
+        <span class="tui-unit">rpm</span>
+        <div id="tach-fill" class="tui-track tui-track-rpm" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div id="tach-bar" class="tui-fill tui-fill-rpm"></div>
+        </div>
+        <span id="tach-badge" class="tui-badge" aria-live="polite"></span>
+      </div>
+
+      <div class="tui-bar-line tui-g-line">
+        <span id="g-val" class="tui-g-num">+0.00</span>
+        <span class="tui-unit">g</span>
+        <div class="tui-track tui-track-g" aria-label="G-meter">
+          <div id="g-neg" class="tui-fill tui-fill-neg"></div>
+          <div id="g-pos" class="tui-fill tui-fill-pos"></div>
+          <div id="g-peak-neg" class="tui-peak"></div>
+          <div id="g-peak-pos" class="tui-peak"></div>
+          <div class="tui-g-mid"></div>
+        </div>
+      </div>
+
+      <div class="tui-pedals-line" aria-label="Pedal positions">
+        <span class="tui-pedal-lbl">gas</span>
+        <div class="tui-track tui-track-gas"><div id="bar-gas" class="tui-fill tui-fill-green"></div></div>
+        <span class="tui-pedal-lbl">brake</span>
+        <div class="tui-track tui-track-brake"><div id="bar-brake" class="tui-fill tui-fill-amber"></div></div>
+        <span class="tui-pedal-lbl">clutch</span>
+        <div class="tui-track tui-track-clutch"><div id="bar-clutch" class="tui-fill tui-fill-blue"></div></div>
+      </div>
+
+      <div class="tui-telem-line">
+        <span>gear <b id="gear-val">N</b></span>
+        <span><span id="kmh-val">0</span> km/h</span>
+        <span><span id="kw-val">0</span> kW</span>
+        <span><span id="nm-val">0</span> Nm</span>
+        <span>manifold <span id="map-val">1.01</span> bar</span>
+      </div>
+
+      <!-- Mobile-only touch pedals so phones can drive in TUI mode too -->
+      <div class="tui-mobile-pedals" aria-label="Touch pedals">
+        <button type="button" id="pedal-brake" class="touch-btn touch-brake">Brake</button>
+        <button type="button" id="pedal-clutch" class="touch-btn touch-aux">Clutch</button>
+        <button type="button" id="btn-blip" class="touch-btn touch-aux">Blip</button>
+        <button type="button" id="pedal-gas" class="touch-btn touch-gas">Gas</button>
+      </div>
+
+      <div class="tui-settings-line">
+        <button type="button" id="btn-gearbox" class="tui-link" title="Toggle gearbox (G)">gearbox <span id="lbl-gearbox">manual</span></button>
+        <button type="button" id="btn-traction" class="tui-link" title="Toggle traction control (T)">traction <span id="lbl-traction">on</span></button>
+        <button type="button" id="btn-mic" class="tui-link" title="Cycle mic perspective (C)">mic <span id="lbl-mic">Outside</span></button>
+        <span class="tui-vol-inline">volume <button type="button" id="btn-vol-down" class="tui-link" aria-label="Volume down">&minus;</button><span id="volume-value">80%</span><button type="button" id="btn-vol-up" class="tui-link" aria-label="Volume up">+</button></span>
+        <span id="status-cpu" class="tui-cpu-inline"></span>
+      </div>
+
+      <div class="tui-status-line">
+        <span id="status-engine" class="tui-state">ready (press Start engine or W)</span>
+        <span id="status-rec" class="tui-rec"></span>
+        <span id="status-event" class="tui-event"></span>
+        <span id="status-note" class="tui-note"></span>
+      </div>
+
+      <div class="tui-legend" aria-label="Key bindings (clickable)">
+        <div>
+          <button type="button" id="leg-gas" class="tui-key-item"><b>W/&uarr;</b> gas</button>
+          <button type="button" id="leg-brake" class="tui-key-item"><b>S/&darr;</b> brake</button>
+          <button type="button" id="leg-clutch" class="tui-key-item"><b>V</b> clutch</button>
+          <button type="button" id="leg-blip" class="tui-key-item"><b>Space</b> blip</button>
+          <span class="tui-key-static"><b>0-9</b> hold throttle</span>
+          <button type="button" id="leg-shift-up" class="tui-key-item"><b>Shift/X</b> gear up</button>
+          <button type="button" id="leg-shift-dn" class="tui-key-item"><b>Ctrl/Z</b> down</button>
+        </div>
+        <div>
+          <button type="button" id="btn-gearbox-leg" class="tui-key-item"><b>G</b> automatic gearbox</button>
+          <button type="button" id="btn-traction-leg" class="tui-key-item"><b>T</b> traction control</button>
+          <button type="button" id="btn-ignition" class="tui-key-item"><b>I/E</b> ignition</button>
+          <button type="button" id="btn-auto" class="tui-key-item"><b>H</b> auto-drive</button>
+        </div>
+        <div>
+          <button type="button" id="btn-prev" class="tui-key-item"><b>[</b> prev</button>
+          <button type="button" id="btn-next" class="tui-key-item"><b>]</b> next engine</button>
+          <button type="button" id="btn-mic-leg" class="tui-key-item"><b>C</b> mic</button>
+          <button type="button" id="btn-record" class="tui-key-item"><b>R</b> <span id="lbl-record">record</span></button>
+          <span class="tui-key-static"><b>+/-</b> volume</span>
+          <button type="button" id="leg-mode" class="tui-key-item"><b>M/Tab</b> cruise</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- ===================== MODE 2: CLEAN UNOBSTRUCTED 3D CRUISE ===================== -->
+    <section id="mode-cruise" class="cruise-view hidden" aria-label="Cruise 3D virtual world">
+      <div class="cruise-stage">
+        <canvas id="cruise-canvas" width="1280" height="720" aria-label="3D driving world"></canvas>
+
+        <!-- Slim floating top-left zone / grade / echo pills -->
+        <div id="cruise-top-hud" class="hud-top-left mono">
+          <span id="hud-zone" class="hud-pill hud-zone">Valley Straight</span>
+          <span id="hud-grade" class="hud-pill">0.0%</span>
+          <span id="hud-echo" class="hud-pill">open air</span>
+        </div>
+
+        <!-- Custom floating 21-engine drawer (replaces native <select>, returns focus cleanly) -->
+        <div id="cruise-drawer" class="cruise-drawer hidden mono" role="dialog" aria-label="Select engine">
+          <div class="drawer-head">
+            <span>Select Engine (01&ndash;21)</span>
+            <button type="button" id="drawer-close" class="drawer-close" aria-label="Close engine picker">&times;</button>
+          </div>
+          <div id="cruise-engine-list" class="drawer-grid"></div>
+        </div>
+
+        <!-- Slim auto-fading single-row legend -->
+        <div id="cruise-legend" class="cruise-legend mono">
+          <span><b>WASD/&uarr;&darr;</b> drive</span>
+          <span><b>Shift/Ctrl</b> shift</span>
+          <span><b>Space</b> blip</span>
+          <span><b>[/]</b> engine</span>
+          <span><b>H</b> auto</span>
+          <span><b>O</b> hud</span>
+          <span><b>K</b> deck</span>
+          <span><b>M</b> tui</span>
+        </div>
+
+        <!-- Compact bottom HUD strip (~50px tall so >82% of viewport stays clear) -->
+        <div id="cruise-hud" class="cruise-hud mono">
+          <div class="chud-left">
+            <span id="hud-eng-num" class="chud-num">01</span>
+            <span id="hud-eng-name" class="chud-name">Muscle V8</span>
+            <span id="hud-event" class="chud-event"></span>
+          </div>
+          <div class="chud-center">
+            <span id="hud-rpm" class="chud-rpm">0</span>
+            <div class="chud-tach-track">
+              <div id="hud-tach-bar" class="chud-tach-bar"></div>
+              <div class="chud-tach-red"></div>
+            </div>
+            <span id="hud-shift" class="chud-shift"></span>
+          </div>
+          <div class="chud-right">
+            <span id="hud-gear" class="chud-gear">N</span>
+            <span class="chud-val"><b id="hud-kmh">0</b><small>km/h</small></span>
+            <span class="chud-val chud-hide-sm"><b id="hud-map">1.01</b><small>bar</small></span>
+            <span class="chud-val chud-hide-sm"><b id="hud-g">+0.00</b><small>g</small></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Slim single-row Cruise control bar -->
+      <div class="cruise-bar mono">
+        <div class="cbar-group">
+          <button type="button" id="cruise-prev" class="cbtn" title="Previous engine ([)">[</button>
+          <button type="button" id="cruise-engine-btn" class="cbtn cbtn-engine" aria-expanded="false" aria-controls="cruise-drawer" title="Open 21-engine picker">
+            <span id="cbtn-eng-label">01 Muscle V8</span> &#9662;
+          </button>
+          <button type="button" id="cruise-next" class="cbtn" title="Next engine (])">]</button>
+        </div>
+        <div class="cbar-group">
+          <button type="button" id="cruise-gearbox" class="cbtn" title="Toggle gearbox (G)"><span id="lbl-c-gearbox">Manual</span></button>
+          <button type="button" id="cruise-traction" class="cbtn active" title="Toggle traction (T)">TC <span id="lbl-c-traction">on</span></button>
+          <button type="button" id="cruise-auto" class="cbtn" title="Toggle auto-drive (H)">Auto</button>
+          <button type="button" id="cruise-ign" class="cbtn" title="Ignition (I/E)">Ign</button>
+          <button type="button" id="cruise-rec" class="cbtn" title="Record WAV (R)"><span id="lbl-c-rec">Rec</span></button>
+          <button type="button" id="cruise-hud-toggle" class="cbtn active" title="Toggle HUD (O)">HUD</button>
+          <button type="button" id="cruise-deck-toggle" class="cbtn" title="Show/hide touch deck (K)">Deck</button>
+        </div>
+      </div>
+
+      <!-- Hidden by default on desktop; auto-shown on mobile or via Deck (K) -->
+      <div id="cruise-deck" class="cruise-deck hidden-deck" aria-label="Touch driving deck">
+        <div class="deck-pair">
+          <button type="button" id="btn-steer-left" class="touch-btn">&larr; A</button>
+          <button type="button" id="btn-steer-right" class="touch-btn">D &rarr;</button>
+        </div>
+        <div class="deck-mid">
+          <button type="button" id="c-shift-down" class="touch-btn touch-aux">&minus; Z</button>
+          <button type="button" id="c-shift-up" class="touch-btn touch-aux">+ X</button>
+          <button type="button" id="c-clutch" class="touch-btn touch-aux">Clutch</button>
+          <button type="button" id="c-blip" class="touch-btn touch-aux">Blip</button>
+        </div>
+        <div class="deck-pair">
+          <button type="button" id="c-brake" class="touch-btn touch-brake">Brake / R</button>
+          <button type="button" id="c-gas" class="touch-btn touch-gas">Gas</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="cruise.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
