@@ -294,7 +294,9 @@ public:
     void setAutomatic(bool on) { automatic = on && !spec.propeller; }
     void setTraction(bool on)  { tcOn = on; }
     void toggleIgnition()      { if (ignition) ignition = false; else start(); }
-    void start()               { ignition = true; starter = 5.0; catchT = 0.45 + 0.5 * rng.uni(); }
+    void setCold(double c)     { cold = c; }                                    // 0 = warmed up, 1 = stood overnight
+    void start()               { ignition = true; starter = 5.0; startT = kickT = 0;
+                                 catchT = motor.kick ? (cold > 0.5 ? KICK : 0) + 0.06 : 0.35 + motor.wait * cold + 0.30 * grit.uni(); }
     void warmStart()           { ignition = true; catchT = 0; omega = spec.idle * 2 * PI / 60; }
 
     enum class Shift { Ok, AtEnd, TooFast };
@@ -358,6 +360,8 @@ public:
         stepMechanical(knock, mech);
         road = roadSound();
 
+        breath += catchT > 0 && cranking() ? (1 - breath) * DT * 5 : -breath * DT * 60;      // huffing through the pipes before it fires
+        exL *= 1 + 1.5 * breath; exR *= 1 + 1.5 * breath;
         hush += ((overrun && !plain ? 0.3 : 1) - hush) * DT * (thrLP > 0.05 ? 30 : 2);       // an engine coasting with the gas shut is quiet
         exL *= hush * gEx * spec.exLevel; exR *= hush * gEx * spec.exLevel;
         in = in * gIn * spec.inLevel + blowerSound();
@@ -396,7 +400,7 @@ private:
     Pipe duct;
     OnePole ductTip, inNoise;
     Rng rng;
-    Rng camNoise{0x94ac3721u};
+    Rng camNoise{0x94ac3721u}, grit;
     double cam = 0, seat = 0;                     // injector knock: cam load, needle closing
     Biquad head, needle;
 
@@ -411,14 +415,15 @@ private:
     bool   plain = spec.flap || spec.plain;
     double loose = spec.plain ? 1 : 0;                             // how much of spec.bare is heard now
     double running = 0;                           // pump injectors: silent (0) while cranking, else 1
-    double whir = 0, ease = 1;                    // ease: 0 lets a diesel knock and hiss in full, see stepExhaust()
+    double ease = 1;                              // ease: 0 lets a diesel knock and hiss in full, see stepExhaust()
     double fresh = 0;                             // 1 = the plain mix while cranking, gone 1.5 s after the engine runs
     double still = 1;                             // 0 once the engine is off and has stopped
     double air = 1, hush = 1, warm = 1, calm = 0.2, rush = 0, rushRef = 1, exDull = 1, exBright = 1, inDull = 1, inBright = 1;     // flow noise, see stepExhaust()
     double heat = 0.4, torqueLP = 0, peakTorque = 100;
     bool   ignition = false;
     bool   firstFuel = false;
-    double catchT = 0, starter = 0, coasting = 0, fuelCut = 0, limitHold = 0;
+    double cold = 1, startT = -1, catching = 1, goal = 1;              // see warmUp()
+    double catchT = 0, starter = 0, kickT = 0, coasting = 0, fuelCut = 0, limitHold = 0;
     bool   settling = false;                      // from cranking until the revs are down or the gas is touched
     bool   limiting = false, overrun = false, cutSpark = false;
     bool   holdRpm = false;
@@ -430,7 +435,7 @@ private:
     double vel = 0, accel = 0, wheel = 0, slip = 0, tyreF = 0, gTop = 1, tcCut = 0, tcHeld = 0, showT = 0;
     bool   tcOn = true;
     double bovPhase = 0, bovT = 0, bovAmp = 0, lastThr = 0;
-    double motor = 0, phTurbo = 0, phBlower = 0, phGear = 0, phStart = 0, phProp = 0;
+    double phTurbo = 0, phBlower = 0, phGear = 0, phTooth = 0, phProp = 0;
     OnePole bovLp, bovHp, propLp, propHp, whLp, roadLp, windLp, windHp, scrubLp;
     Biquad sq1, sq2;
     double sqEnv = 0, clunk = 0;
@@ -441,8 +446,9 @@ private:
     OnePole sway, soft, wet;
     Biquad cheeks;
 
-    Biquad res[3], housing;
-    double tick = 0, ringing = 0; OnePole wobble, tickLp, knockHp, mechLp, ringLp1, ringLp2;
+    Biquad res[3], cog[3];
+    double grind = 0, pullAvg = 8, tooth = 0, thud = 0, whirl = 0, phWhirl = 0, breath = 0; OnePole cogLp;     // see starterSound()
+    double tick = 0, ringing = 0; OnePole tickLp, knockHp, mechLp, ringLp1, ringLp2;
 
     double gEx = 1, gIn = 1, gMech = 1;
 
@@ -512,7 +518,11 @@ private:
 
         for (int i = 0; i < 3; ++i) res[i].bandpass(spec.block[i], i == 0 ? 2.2 : 3.0, SR);
         if (spec.pumpInjector) { head.bandpass(690, 1.1, SR); needle.bandpass(2150, 1.4, SR); }
-        wobble.set(12); housing.bandpass(1000, 1.0, SR); tickLp.set(5500); knockHp.set(700); mechLp.set(9000); ringLp1.set(1000); ringLp2.set(1000);
+        grit.s ^= static_cast<uint32_t>(spec.redline * 977 + spec.litres * 1e5);       // no two starters share their noise
+        motor = pickStarter();
+        const double mp = motor.pitch;
+        cog[0].bandpass(620 * mp, 0.9, SR); cog[1].bandpass(1350 * mp, 0.8, SR); cog[2].bandpass(2800 * mp, 0.8, SR); cogLp.set(2200 * mp);
+        tickLp.set(5500); knockHp.set(700); mechLp.set(9000); ringLp1.set(1000); ringLp2.set(1000);
         kOpen = lpCoef(25); kClose = lpCoef(spec.shiftTime < 0.1 ? 18 : 11);
         bovLp.set(5200); bovHp.set(900); propLp.set(700); propHp.set(60); whLp.set(9000);
         roadLp.set(260); windLp.set(900); windHp.set(250); scrubLp.set(2600);
@@ -532,7 +542,7 @@ private:
     // so exLevel / inLevel / mechLevel mean the same thing for every engine.
     void calibrateLevels() {
         Engine t(spec, false);
-        t.ignition = true; t.holdRpm = true; t.gasTarget = t.pedal = 1; t.heat = 1; t.turbo = 1;
+        t.ignition = true; t.holdRpm = true; t.gasTarget = t.pedal = 1; t.heat = 1; t.turbo = 1; t.cold = 0;
         t.omega = spec.redline * 0.7 * 2 * PI / 60;
         double e = 0, i = 0, m = 0; int k = 0;
         OnePole hL, hR, hI; hL.set(35); hR.set(35); hI.set(35);
@@ -647,23 +657,40 @@ private:
     }
 
     // ---- idle control, limiter, turbo --------------------------------------------------
+    // A cold engine catches a few cylinders at a time, flares up, then falls to a fast idle that
+    // eases down as it warms. Engines with little room above idle flare less.
+    void warmUp() {
+        cold += ignition && catchT <= 0 ? -cold * DT / 3.5 : (1 - cold) * DT / 60;
+        const double room = clampd((spec.redline / spec.idle - 2) / 7, 0.2, 1);
+        catching = goal = 1;
+        if (holdRpm) return;
+        goal += 0.25 * room * cold;                                     // fast idle
+        if (startT < 0) return;
+        if (catchT <= 0) startT += DT;
+        const double rise = 0.20, t = startT - rise - 0.25;
+        catching = smooth01(startT / rise);
+        goal += (0.45 + 0.95 * cold) * room * (t > 0 ? std::exp(-t / 0.80) : 1);
+        goal = 0.8 + (goal - 0.8) * catching;
+        if (startT > 5) startT = -1;
+    }
     void controls() {
+        warmUp();
         const double r = rpm(), red = spec.redline;
         thrLP += (want > thrLP ? kOpen : kClose) * (want - thrLP);
 
         // Idle governor: bleeds in just enough air (diesel: fuel) to keep the engine turning.
-        const double err = clampd((spec.idle - r) / spec.idle, -1, 1);
+        const double err = clampd((spec.idle * goal - r) / spec.idle, -1, 1);
         rateLP += ((r - lastRpm) / (DT * spec.idle) - rateLP) * DT * 12;    // idle speeds gained per second
         lastRpm = r;
         if (ignition && !holdRpm && r < spec.idle * 2.2 && thrLP < 0.03 && catchT <= 0 && !(gear > 0 && locked))
-            idleTrim = clampd(idleTrim + clampd(err, -0.3, 0.4) * DT * (spec.diesel ? 0.35 : 0.014), 0.0005, spec.diesel ? 0.45 : 0.08);
+            idleTrim = clampd(idleTrim + clampd(err, -0.3, 0.4) * DT * (startT >= 0 ? 3 : 1) * (spec.diesel ? 0.35 : 0.014), 0.0005, spec.diesel ? 0.45 : 0.08);
         // A cold diesel gets a rich shot of fuel until it first reaches idle.
         if (starter > 0) firstFuel = spec.diesel && !plain;
         if (firstFuel && r > spec.idle * 0.97) { firstFuel = false; idleTrim = std::max(idleTrim, 0.16); }
         if (spec.diesel) { thr = clampd(std::max(thrLP, clampd(idleTrim + 0.30 * err, 0, 0.5)), 0, 1); idleAir = 0; }
         else             { thr = clampd(thrLP, 0, 1); idleAir = clampd(idleTrim + 0.012 * err - 0.002 * rateLP, 0, 0.12); }
         if (firstFuel) thr = std::max(thr, clampd(1.3 - 1.17 * r / spec.idle, 0.16, 0.7));      // full fuel first, eased down on the way to idle
-        idleSpark = (r < spec.idle * 1.5 || settling) && thr < 0.05 ? clampd(1 + 2.5 * err, 0.45, 1.25) : 1;
+        idleSpark = (r < spec.idle * 1.5 || settling) && thr < 0.05 ? clampd(1 + 2.5 * err, startT >= 0 ? 0.15 : 0.45, 1.25) : 1;
         if (!ignition) thr = idleAir = 0;
 
         // Rev limiter: cuts the spark until the revs have dropped a little. Holding the brake
@@ -680,7 +707,7 @@ private:
         if (catchT > 0) catchT -= DT;                                   // still cranking, not caught yet
         spark = ignition && !cutSpark && !limiting && catchT <= 0;
 
-        if (starter > 0) { starter -= DT; if (r > spec.idle * 0.7) starter = 0; }
+        if (starter > 0) { starter -= DT; kickT += DT; if (r > spec.idle * 0.7) starter = 0; }
         else if (ignition && !holdRpm && r < spec.idle * 0.35) starter = 2.0;          // about to stall: crank it again
 
         // Forced induction
@@ -729,8 +756,9 @@ private:
         // Combustion is steadier at full load than at idle, but no two burns are alike.
         const double steady = 1 - 0.65 * clampd(pPlenum / PATM, 0, 1), luck = clampd(rng.gauss(), -2.5, 2.5), least = plain ? 0 : 1 - loose;
         const double vary = spec.kind == Kind::Rotary ? 0 : 0.14 * least;              // more would stall the Rotary
-        eff = 1 - 0.45 * dil + (std::max(vary, spec.burnVar * steady * 1.4) + 0.16 * dil) * luck;
-        bool fire = spark && !(rng.uni() < (dil - 0.62) * 0.9) && !(rng.uni() < tcCut * 0.5);
+        eff = 1 - 0.45 * dil + (std::max(vary, spec.burnVar * steady * 1.4) + 0.16 * dil + 0.10 * cold) * luck;
+        bool fire = spark && !(rng.uni() < (dil - 0.62) * 0.9) && !(rng.uni() < tcCut * 0.5)
+                    && !(startT >= 0 && rng.uni() < 0.55 * (1 - catching) + 0.05 * cold);
 
         if (fire && fuelCut > 0) {
             // For a second after lifting, a crackle tune fires a few cylinders very late, straight into the exhaust.
@@ -739,7 +767,7 @@ private:
             else if (rng.uni() < fuelCut) { banks[c.s.bank].fuel += c.mf * crackle * 0.6; return; }
         }
         if (!fire) {
-            if (catchT <= 0) banks[c.s.bank].fuel += c.mf * (0.25 + spec.crackle);        // unburnt mixture leaves
+            if (startT < 0) banks[c.s.bank].fuel += c.mf * (0.25 + spec.crackle);        // unburnt mixture leaves
             return;
         }
         c.Q = c.mf * fuelMix * clampd(eff, 0.1, 1.25) * c.trim * idleSpark;
@@ -1049,10 +1077,7 @@ private:
         if (spec.blown == Blown::Roots) drag += 0.10 * boost * vol / strokes * 4;
         T -= omega > 0.5 ? drag : drag * omega * 2;
 
-        if (starter > 0) {
-            const double cranking = 27.0;                                   // rad/s, about 260 rpm
-            T += std::max(0.0, cranking * 1.25 - omega) * peakTorque * 0.09;
-        }
+        if (cranking()) T += std::max(0.0, starterFree() - omega) * peakTorque * (0.09 - 0.022 * cold) / motor.turn;
         torqueLP += (T - torqueLP) * DT * 14;
         showT += (T - showT) * DT * 5;
 
@@ -1142,16 +1167,7 @@ private:
             mech += (0.30 + 1.65 * speed + 0.45 * turbo) * (2.5 * rattle + 1.16 * tap);
         }
 
-        whir += ((starter > 0 && !spec.flap ? 1 : 0) - whir) * DT * (starter > 0 ? 25 : 10);
-        if (whir > 1e-3) {                                                  // starter: a small gear driving the flywheel's teeth
-            motor += (starter > 0 ? (std::min(omega, 34.0) - motor) * (motor < 24 ? 40 : 9) : -motor * 4) * DT;     // lets go when the engine outruns it, then runs down
-            phStart += motor * 10 * DT; if (phStart > 2 * PI) phStart -= 2 * PI;       // 10 motor turns per crank turn
-            const double n = rng.bi(), push = clampd(2 - omega / 27, 0.35, 1.3);      // strains against each compression
-            const double p = phStart * 9 + 40 * wobble.lp(n);                         // 9 teeth, never perfectly even
-            const double teeth = std::sin(p) + 0.5 * std::sin(2 * p + 0.4) + 0.3 * std::sin(3 * p + 1.1);
-            const double whine = teeth * (0.30 + 0.15 * (std::sin(phStart) + 0.6 * std::sin(3 * phStart + 1))), brush = 0.6 * n * (1 + 0.5 * std::sin(2 * phStart));
-            mech += (0.35 * whine + 0.07 * brush + housing.run(whine + brush)) * 0.046 * push * whir * clampd(omega / 20, 0, 1);
-        }
+        mech += starterSound();
         if (spec.gearWhine > 0 && gear > 0 && !spec.propeller) {            // straight-cut gears
             phGear += wheel * gTop * (1.6 + 0.12 * gear) * 7.0 * DT;
             if (phGear > 2 * PI) phGear -= 2 * PI * std::floor(phGear / (2 * PI));
@@ -1159,6 +1175,56 @@ private:
             mech += (std::sin(phGear) + 0.4 * std::sin(2 * phGear)) * spec.gearWhine * l * 0.05 * clampd(vel / 25, 0, 1);
         }
     }
+    // Four kinds of starter, then fitted to the engine. Wait: extra seconds of cold cranking. Pitch: how
+    // bright the gears are. Lug: how much each compression slows it. Kick: no motor, a boot on a lever.
+    struct Starter { double turn = 1, wait = 0.35, pitch = 1, lug = 0.6, whine = 0; bool kick = false; double teeth = 130, tone = 0.4; };
+    Starter motor;
+    static constexpr double KICK = 0.80;                                   // seconds from one kick to the next
+    Starter pickStarter() const {
+        Starter m;
+        const double each = spec.litres / static_cast<double>(spec.cyl.size());
+        if (spec.flap)                           m.wait = 0;
+        else if (spec.propeller)                 m = {0.42, 1.00, 1.15, 0.6, 1};           // inertia starter: a spinning weight runs down
+        else if (spec.diesel && spec.litres > 6) m = {0.72, 0.55, 1.20, 0.3};              // big geared starter
+        else if (spec.kind == Kind::TwoStroke)   m = {1.70, 0.00, 0.60, 0.6, 0, true};
+        else {
+            if (spec.mass < 450)                 m = {1.20, 0.05, 1.20};                   // motorbike
+            // High compression and big cylinders are harder to turn.
+            m.turn *= clampd(1 - 0.022 * (spec.compression - 10) - 0.25 * (each - 0.55), 0.78, 1.15);
+        }
+        // A bigger engine has more flywheel teeth, and it rings lower, like the rest of its block.
+        m.teeth = clampd(110 + 9.5 * spec.litres, 110, 176);
+        m.pitch = clampd(m.pitch * std::pow(3 / spec.litres, 0.30) * std::sqrt(spec.block[0] / 850)
+                         * clampd(std::pow(0.05 * spec.litres / spec.inertia, 0.35), 0.8, 1.25), 0.60, 1.75);
+        // Lightly loaded teeth whine, heavily loaded ones grind.
+        m.tone = clampd(2.4 / (each * spec.compression), 0.2, 0.9);
+        return m;
+    }
+    bool cranking() const { return starter > 0 && (!motor.kick || std::fmod(kickT, KICK) < 0.28); }
+    // The starter pinion grinds on the flywheel teeth. Each tooth hits a little differently, and
+    // the motor strains into every compression, then runs on until the next one.
+    double starterSound() {
+        const bool on = cranking() && !spec.flap;
+        if (on && grind < 1e-3) { thud = whirl = 1; pullAvg = 45 * motor.turn; }                                 // the pinion slams into mesh
+        grind += ((on ? 1 : 0) - grind) * DT * (on ? 40 : 25);
+        if (grind < 1e-3) return 0;
+        const double pull = std::max(0.0, starterFree() - omega);
+        pullAvg += (pull - pullAvg) * DT * 5;
+        const double wobble = 1 + 0.22 * std::cos(thetaDeg * PI / 180);     // the flywheel never runs quite true
+        const double strain = clampd(1 - motor.lug + motor.lug * pull / (pullAvg + 0.3), 0.3, 1.6) * wobble;
+        phTooth += omega * motor.teeth / (2 * PI) * DT;
+        if (phTooth >= 1) { phTooth -= 1; tooth = 0.45 + 0.8 * grit.uni(); }
+        tooth -= tooth * DT * 1100;
+        thud -= thud * DT * 45;
+        const double x = cogLp.lp((tooth * (motor.tone + grit.bi()) + 0.55 * grit.bi()) * strain + 0.15 * thud * grit.bi());
+        double y = cog[0].run(x) + cog[1].run(x) * 0.9 + cog[2].run(x) * 0.7;
+        if (motor.whine > 0) {
+            whirl -= whirl * DT * 0.18; phWhirl += 800 * whirl * DT; phWhirl -= std::floor(phWhirl);
+            y += motor.whine * 0.10 * (std::sin(2 * PI * phWhirl) + 0.4 * std::sin(4 * PI * phWhirl)) * (0.6 + 0.4 * strain);
+        }
+        return grind * 0.46 * y;
+    }
+    double starterFree() const { return motor.turn * (33.75 - 10.5 * cold); }           // rad/s, slower when cold
     double roadSound() {
         if (muteExtras || spec.propeller) return 0;
         const double n = rng.bi(), sp = vel / 40;
@@ -2168,7 +2234,7 @@ static int runInteractive() {
         }
         if (want != current) {
             current = want; latched = 0;
-            auto e = std::make_unique<Engine>(specs[current]); e->start();
+            auto e = std::make_unique<Engine>(specs[current]); e->setCold(0); e->start();
             std::lock_guard<std::mutex> l(mx); incoming = std::move(e);
         }
         thrCmd = std::max({con.gasLevel(), latched, blip > 0 ? 0.85 : 0.0});
