@@ -1537,7 +1537,7 @@ static std::vector<EngineSpec> makeEngines() {
         for (int r = 0; r < 4; ++r) for (int f = 0; f < 3; ++f)
             s.cyl.push_back({r * 90.0 + f * 360.0, 0, hdrLen[r], r});
         std::sort(s.cyl.begin(), s.cyl.end(), [](const CylSpec& a, const CylSpec& b) { return a.header < b.header; });
-        s.litres = 2.6; s.compression = 10.0; s.idle = 1400; s.redline = 9500; s.inertia = 0.095; s.breath = 1.25;
+        s.litres = 2.6; s.compression = 10.0; s.idle = 1400; s.redline = 9500; s.inertia = 0.14; s.breath = 1.25;
         s.evo = 110; s.evc = 382; s.ivo = 336; s.ivc = 594; s.burnVar = 0.05; s.burnDur = 58;
         s.headerDia = 0.048;
         s.exhaust = {{1.5, 0.075, 13000, 0.99}, {0.25, 0.105, 8000, 0.97}, {0.25, 0.075, 13000, 0.99}};
