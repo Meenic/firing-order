@@ -298,6 +298,7 @@ public:
     void setClutch(double c)   { clutchTarget = clampd(c, 0, 1); }              // 1 = pedal pushed down
     void setAutomatic(bool on) { automatic = on && !spec.propeller; }
     void setTraction(bool on)  { tcOn = on; }
+    void setStall(bool on)     { stallMode = on; }
     void toggleIgnition()      { if (ignition) { ignition = false; starter = 0; } else start(); }
     void setCold(double c)     { cold = c; }                                    // 0 = warmed up, 1 = stood overnight
     void coldStart()           { neutral(); ignition = false; starter = 0; coolT = 0.4; }    // stops first, see warmUp()
@@ -446,8 +447,8 @@ private:
     bool   holdRpm = false;
     // gearbox and clutch
     int    gear = 0, shiftFrom = 0, shiftTo = 0, queued = 0;
-    bool   shifting = false, swapped = false, quick = false, locked = false, automatic = false, launchHold = false;
-    double shiftT = 0, bite = 1, twist = 0, shaftT = 0, autoWait = 0, userHold = 0, matchedT = 0, flatT = 0;
+    bool   shifting = false, swapped = false, quick = false, locked = false, automatic = false, launchHold = false, stallMode = false;
+    double shiftT = 0, bite = 1, twist = 0, shaftT = 0, autoWait = 0, userHold = 0, matchedT = 0, flatT = 0, launchAssist = 0;
     // car
     double vel = 0, accel = 0, wheel = 0, slip = 0, tyreF = 0, gTop = 1, tcCut = 0, tcHeld = 0, showT = 0;
     bool   tcOn = true;
@@ -621,6 +622,7 @@ private:
         double biteTo = 1, open = 0.045, close = 0.12;
         launchHold = spec.crackle >= 0.3 && !spec.diesel && ignition && gear == 1 && !shifting
                      && brake > 0.35 && pedal > 0.75 && vel < 0.7;
+        if (launchHold) launchAssist = 2.0; else if (launchAssist > 0) launchAssist -= DT;
 
         if (shifting) {
             shiftT += DT;
@@ -729,7 +731,10 @@ private:
         spark = ignition && !cutSpark && !limiting && catchT <= 0;
 
         if (starter > 0) { starter -= DT; kickT += DT; if (r > spec.idle * 0.7) starter = 0; }
-        else if (ignition && !holdRpm && r < spec.idle * 0.35) starter = 2.0;          // about to stall: crank it again
+        else if (ignition && !holdRpm && r < spec.idle * 0.35) {
+            if (stallMode && !automatic) ignition = false;              // stalled: restart with the key
+            else starter = 2.0;                                        // about to stall: crank it again
+        }
 
         // Forced induction
         if (spec.blown == Blown::Turbo) {
@@ -1122,10 +1127,14 @@ private:
         const double wg = wheel * ratio(gear), d = omega - wg;
         double engage = bite * (1 - smooth01(clutchPedal * 1.15));
         if (locked && !shifting && (wg < idleW * 0.90 || (pedal < 0.03 && wg < idleW * 1.12))) locked = false;
-        if (!locked) {                                                    // pulling away: hold the revs up and let it slip
-            const double lift = std::pow(pedal, 1.3);
-            const double bitePoint = idleW * 1.42 * (1 - lift) + (idleW + 0.34 * (redW - idleW)) * lift;
-            engage *= launchHold ? 0 : smooth01((omega - 0.82 * bitePoint) / (0.55 * bitePoint));
+        if (!locked) {
+            // The automatic slips its clutch like a torque converter. With stalling off, the manual
+            // clutch keeps the old launch assist; with it on, the manual clutch is pure friction.
+            if (automatic || !stallMode || launchAssist > 0) {
+                const double lift = std::pow(pedal, 1.3);
+                const double bitePoint = idleW * 1.42 * (1 - lift) + (idleW + 0.34 * (redW - idleW)) * lift;
+                engage *= launchHold ? 0 : smooth01((omega - 0.82 * bitePoint) / (0.55 * bitePoint));
+            } else if (launchHold) engage = 0;
             if (std::fabs(d) < 0.012 * redW && wg > idleW * 1.15 && bite > 0.9 && clutchPedal < 0.1) locked = true;
         }
         const double cap = peakTorque * 2.3 * engage * std::sqrt(engage);
@@ -1755,7 +1764,7 @@ public:
         tp += dt;
         double gas = 0, brk = 0;
         auto next = [&] { ++phase; tp = 0; };
-        e.setClutch(0); e.setAutomatic(false);
+        e.setClutch(0); e.setAutomatic(false); e.setStall(false);
         if (s.propeller) {                                                       // aircraft run-up
             switch (phase) {
                 case 0: gas = 0;                              if (tp > 5)  next(); break;
@@ -2176,7 +2185,7 @@ static int runInteractive() {
     int cmdShift = 0; bool cmdIgnition = false, cmdCold = false, cmdAuto = false;
     Telemetry shown; std::vector<float> recorded; bool recording = false;
     std::atomic<double> thrCmd{0}, brakeCmd{0}, clutchCmd{0}, cpu{0};
-    std::atomic<bool> autoOn{false}, autoGear{false}, traction{true}, tooFast{false};
+    std::atomic<bool> autoOn{false}, autoGear{false}, traction{true}, tooFast{false}, stallOpt{false};
 
     int current = 0;
     auto running = std::make_unique<Engine>(specs[0]);
@@ -2195,8 +2204,8 @@ static int runInteractive() {
             if (cmdCold) { running->coldStart(); cmdCold = false; }
             if (cmdAuto) { cmdAuto = false; driver.reset(); if (!autoOn) running->neutral(); }
         }
-        if (autoOn) driver.drive(*running, frames / static_cast<double>(RATE));
-        else { running->setThrottle(thrCmd); running->setBrake(brakeCmd); running->setClutch(clutchCmd); running->setAutomatic(autoGear); }
+        if (autoOn) { running->setStall(false); driver.drive(*running, frames / static_cast<double>(RATE)); }
+        else { running->setStall(stallOpt); running->setThrottle(thrCmd); running->setBrake(brakeCmd); running->setClutch(clutchCmd); running->setAutomatic(autoGear); }
         running->setTraction(traction);
 
         if (next) {                                       // fade the old engine out, the new one in
@@ -2252,6 +2261,7 @@ static int runInteractive() {
             else if (k == 'a') { autoOn = !autoOn; std::lock_guard<std::mutex> l(mx); cmdAuto = true; }
             else if (k == 'g') { autoGear = !autoGear; say(autoGear ? "Automatic gearbox: just use the gas and brake" : "Manual gearbox: X shifts up, Z shifts down"); }
             else if (k == 't') { traction = !traction; say(traction ? "Traction control on" : "Traction control off: expect wheelspin"); }
+            else if (k == 'l') { stallOpt = !stallOpt; say(stallOpt ? "Stalling on: let the clutch out at idle to stall" : "Stalling off: clutch launch assist on"); }
             else if (k == 'c') studio.mic = (studio.mic + 1) % 3;
             else if (k == '+' || k == '=') studio.volume = std::min(1.5, studio.volume + 0.1);
             else if (k == '-') studio.volume = std::max(0.0, studio.volume - 0.1);

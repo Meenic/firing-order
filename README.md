@@ -28,9 +28,11 @@ Get your system's file from the [latest release](https://github.com/Meenic/firin
 | **Gears** | `X` up, `Z` down, `G` automatic gearbox |
 | **Engine** | `←` `→` change engine, `E` ignition, `K` cold start |
 | **Sound** | `C` moves the microphone (outside, engine bay, cabin), `+` `-` volume, `R` records to a WAV file |
-| **Other** | `A` drives itself, `T` traction control, `Q` quit |
+| **Other** | `A` drives itself, `T` traction control, `L` stalling, `Q` quit |
 
 **Launch control:** in first gear, hold the brake and the gas together, then let go of the brake. Most of the cars and bikes have it.
+
+**Stalling** is off by default. Press `L` to turn it on: in a manual gearbox, releasing the clutch at idle with no gas then stalls the engine. Hold the clutch or shift to neutral, and press `E` to restart. Auto-drive and the automatic gearbox keep slipping the clutch so they do not stall.
 
 **The g-meter** fills to the right when the car speeds up and to the left when it brakes.
 
