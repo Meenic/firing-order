@@ -1643,6 +1643,22 @@ static std::vector<EngineSpec> makeEngines() {
         s.grip = 1.10; s.pedalTime = 0.10;
     });
 
+    add("Chrysler Turbine", "A-831 gas turbine, jet whistle, slow spool, 3-speed TorqueFlite", [](EngineSpec& s) {
+        // 12 tiny even-firing cylinders blur individual pulses into a continuous-combustion rush
+        s.cyl = layout(even(12), {0}, {0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 0.35});
+        s.litres = 0.9; s.boreStroke = 1.4; s.compression = 8.0; s.idle = 5500; s.redline = 22000; s.inertia = 0.12;
+        s.breath = 1.15; s.burnVar = 0.01; s.friction = 1.9;
+        s.headerDia = 0.040;
+        // Heavy pulse damping so the jet whoosh and turbine whine dominate over piston thrum
+        s.exhaust = {{0.80, 0.110, 450, 0.55}, {1.60, 0.125, 350, 0.50}};
+        s.steep = 0.0; s.exNoise = 2.2; s.crackle = 0.0;
+        // Slow-spooling, high-whistle turbine + reduction gearbox
+        s.blown = Blown::Turbo; s.boostBar = 3.0; s.spool = 0.45; s.whistle = 2.6;
+        s.inLevel = 0.65; s.mechLevel = 0.15; s.gearWhine = 1.1;
+        s.mass = 1800; s.vmax = 195; s.gears = 3; s.spread = 2.45; s.shiftTime = 0.25;
+        s.grip = 0.65;                             // 1963 bias-ply tires
+    });
+
     return list;
 }
 
