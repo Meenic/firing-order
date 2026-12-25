@@ -46,6 +46,10 @@
   #endif
   #include <windows.h>
   #include <mmsystem.h>
+  #include <xinput.h>
+  #ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
+    #define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
+  #endif
   #ifdef _MSC_VER
     #pragma comment(lib, "winmm.lib")
     #pragma comment(lib, "user32.lib")
@@ -278,7 +282,7 @@ struct EngineSpec {
 struct Telemetry {
     double rpm = 0, throttle = 0, pedal = 0, brake = 0, clutch = 1, map = 1, boost = 0, kmh = 0, kw = 0, nm = 0, slip = 0, g = 0;
     int  gear = 0;
-    bool running = false, limiter = false, shifting = false, clutchSlip = false, traction = false, launch = false;
+    bool running = false, starting = false, limiter = false, shifting = false, clutchSlip = false, traction = false, launch = false;
     bool automatic = false, tcOn = true;
 };
 
@@ -298,9 +302,10 @@ public:
     void setClutch(double c)   { clutchTarget = clampd(c, 0, 1); }              // 1 = pedal pushed down
     void setAutomatic(bool on) { automatic = on && !spec.propeller; }
     void setTraction(bool on)  { tcOn = on; }
-    void toggleIgnition()      { if (ignition) ignition = false; else start(); }
+    void setStall(bool on)     { stallMode = on; }
+    void toggleIgnition()      { if (ignition) { ignition = false; starter = 0; } else start(); }
     void setCold(double c)     { cold = c; }                                    // 0 = warmed up, 1 = stood overnight
-    void coldStart()           { neutral(); ignition = false; coolT = 0.4; }    // stops first, see warmUp()
+    void coldStart()           { neutral(); ignition = false; starter = 0; coolT = 0.4; }    // stops first, see warmUp()
     void start()               { ignition = true; starter = 5.0; startT = kickT = coolT = 0;
                                  catchT = motor.kick ? (cold > 0.5 ? KICK : 0) + 0.06 : 0.35 + motor.wait * cold + 0.30 * grit.uni(); }
     void warmStart()           { ignition = true; catchT = cold = 0; omega = spec.idle * 2 * PI / 60; }
@@ -338,7 +343,8 @@ public:
         t.map = pPlenum / PATM; t.boost = boost / 1e5;
         t.kmh = vel * 3.6; t.nm = showT; t.kw = std::max(0.0, showT * omega / 1000);
         t.gear = shifting && swapped ? shiftTo : gear;
-        t.running = ignition && rpm() > spec.idle * 0.5; t.limiter = limiting;
+        t.starting = ignition && (starter > 0 || rpm() < spec.idle * 0.35);
+        t.running = ignition && !t.starting; t.limiter = limiting;
         t.shifting = shifting; t.clutchSlip = gear > 0 && !shifting && !locked && pedal > 0.03 && ignition;
         t.slip = slip; t.g = accel / 9.81; t.traction = tcCut > 0.08; t.launch = launchHold; t.automatic = automatic; t.tcOn = tcOn;
         return t;
@@ -445,8 +451,8 @@ private:
     bool   holdRpm = false;
     // gearbox and clutch
     int    gear = 0, shiftFrom = 0, shiftTo = 0, queued = 0;
-    bool   shifting = false, swapped = false, quick = false, locked = false, automatic = false, launchHold = false;
-    double shiftT = 0, bite = 1, twist = 0, shaftT = 0, autoWait = 0, userHold = 0, matchedT = 0;
+    bool   shifting = false, swapped = false, quick = false, locked = false, automatic = false, launchHold = false, stallMode = false;
+    double shiftT = 0, bite = 1, twist = 0, shaftT = 0, autoWait = 0, userHold = 0, matchedT = 0, flatT = 0, launchAssist = 0;
     // car
     double vel = 0, accel = 0, wheel = 0, slip = 0, tyreF = 0, gTop = 1, tcCut = 0, tcHeld = 0, showT = 0;
     bool   tcOn = true;
@@ -620,6 +626,7 @@ private:
         double biteTo = 1, open = 0.045, close = 0.12;
         launchHold = spec.crackle >= 0.3 && !spec.diesel && ignition && gear == 1 && !shifting
                      && brake > 0.35 && pedal > 0.75 && vel < 0.7;
+        if (launchHold) launchAssist = 2.0; else if (launchAssist > 0) launchAssist -= DT;
 
         if (shifting) {
             shiftT += DT;
@@ -632,7 +639,7 @@ private:
                 cutSpark = !(swapped && omega < wt * 1.05) && shiftT < S * 1.2 + 0.15;
                 open = S * 0.3; close = S * 0.6;
                 biteTo = swapped ? 1 : 0;
-                if (!swapped && bite < 0.1 && shiftT > S * 0.5) { swapGear(); locked = true; }
+                if (!swapped && bite < 0.1 && shiftT > S * 0.5) { swapGear(); locked = wt > idleW * 1.1; }
                 if (swapped && bite > 0.99 && !cutSpark) finishShift();
             } else if (shiftTo > shiftFrom && shiftFrom > 0) {                              // foot lifts, clutch, lever, clutch, foot down
                 want = swapped ? pedal * smooth01((bite - 0.25) / 0.6) : 0;
@@ -662,13 +669,15 @@ private:
         want *= 1 - 0.8 * tcCut;
     }
     void automaticShifts() {
-        if (autoWait > 0) { autoWait -= DT; return; }
+        if (autoWait > 0) { autoWait -= DT; flatT = 0; return; }
         const double red = spec.redline, r = rpm();
         if (!ignition || r < spec.idle * 0.7) return;
         if (gear == 0) { if (pedal > 0.03) shift(+1); return; }
         const double up = std::max(spec.idle * 1.8, red * (0.29 + 0.685 * pedal));
         const double down = red * std::max(0.17 + 0.55 * pedal, brake > 0.1 ? 0.32 + 0.34 * brake : 0.0);
-        if (gear < spec.gears && locked && pedal > 0.02 && r > up && std::fabs(slip) < 0.25) shift(+1);
+        // Some cars run out of pull before they reach `up`.
+        flatT = pedal > 0.02 && brake < 0.05 && r > red * 0.8 && accel < 0.1 ? flatT + DT : 0;
+        if (gear < spec.gears && locked && pedal > 0.02 && (r > up || flatT > 0.5) && std::fabs(slip) < 0.25) shift(+1);
         else if (gear > 1 && gearRpm(gear - 1) < down) shift(-1);
     }
 
@@ -726,7 +735,10 @@ private:
         spark = ignition && !cutSpark && !limiting && catchT <= 0;
 
         if (starter > 0) { starter -= DT; kickT += DT; if (r > spec.idle * 0.7) starter = 0; }
-        else if (ignition && !holdRpm && r < spec.idle * 0.35) starter = 2.0;          // about to stall: crank it again
+        else if (ignition && !holdRpm && r < spec.idle * 0.35) {
+            if (stallMode && !automatic) ignition = false;              // stalled: restart with the key
+            else starter = 2.0;                                        // about to stall: crank it again
+        }
 
         // Forced induction
         if (spec.blown == Blown::Turbo) {
@@ -1119,10 +1131,14 @@ private:
         const double wg = wheel * ratio(gear), d = omega - wg;
         double engage = bite * (1 - smooth01(clutchPedal * 1.15));
         if (locked && !shifting && (wg < idleW * 0.90 || (pedal < 0.03 && wg < idleW * 1.12))) locked = false;
-        if (!locked) {                                                    // pulling away: hold the revs up and let it slip
-            const double lift = std::pow(pedal, 1.3);
-            const double bitePoint = idleW * 1.42 * (1 - lift) + (idleW + 0.34 * (redW - idleW)) * lift;
-            engage *= launchHold ? 0 : smooth01((omega - 0.82 * bitePoint) / (0.55 * bitePoint));
+        if (!locked) {
+            // The automatic slips its clutch like a torque converter. With stalling off, the manual
+            // clutch keeps the old launch assist; with it on, the manual clutch is pure friction.
+            if (automatic || !stallMode || launchAssist > 0) {
+                const double lift = std::pow(pedal, 1.3);
+                const double bitePoint = idleW * 1.42 * (1 - lift) + (idleW + 0.34 * (redW - idleW)) * lift;
+                engage *= launchHold ? 0 : smooth01((omega - 0.82 * bitePoint) / (0.55 * bitePoint));
+            } else if (launchHold) engage = 0;
             if (std::fabs(d) < 0.012 * redW && wg > idleW * 1.15 && bite > 0.9 && clutchPedal < 0.1) locked = true;
         }
         const double cap = peakTorque * 2.3 * engage * std::sqrt(engage);
@@ -1643,7 +1659,22 @@ static std::vector<EngineSpec> makeEngines() {
         s.grip = 1.10; s.pedalTime = 0.10;
     });
 
-   add("2 AM Fart Can Civic", "1.6 L SOHC, cat-delete, eBay 4-inch coffee can", [](EngineSpec& s) {
+        add("VQ35 Trumpet V6", "3.5 L V6, test pipes, Y-pipe, straight-piped", [](EngineSpec& s) {
+        // 60-degree V6, even-firing alternating banks; slightly uneven cast manifold runners
+        s.cyl = layout(even(6), {0, 1}, {0.52, 0.56, 0.60, 0.54, 0.58, 0.62});
+        s.litres = 3.5; s.boreStroke = 1.17; s.compression = 10.3; s.idle = 750; s.redline = 7100; s.inertia = 0.16;
+        s.evo = 120; s.evc = 382; s.ivo = 340; s.ivc = 598; s.burnVar = 0.055;
+        s.headerDia = 0.044;
+        // Test pipes -> long unresonated single midpipe -> hollow megaphone tip
+        s.exhaust = {{0.85, 0.060, 11000, 0.985}, {1.65, 0.076, 12000, 0.99}, {0.35, 0.105, 11000, 0.985}};
+        s.crossAfter = 0; s.crossMix = 0.85;       // Y-pipe merge gives it the signature brassy honk
+        s.steep = 1.45; s.exNoise = 1.3; s.crackle = 0.85;
+        s.inLevel = 0.45;
+        s.mass = 1520; s.vmax = 250; s.gears = 6; s.shiftTime = 0.20;
+        s.grip = 0.72;                             // RWD, rear tires already cooked
+    });
+
+    add("2 AM Fart Can Civic", "1.6 L SOHC, cat-delete, eBay 4-inch coffee can", [](EngineSpec& s) {
         // Classic 1.6 L undersquare economy four with a cheap uneven manifold
         s.cyl = layout(even(4), {0}, {0.45, 0.52, 0.48, 0.55});
         s.litres = 1.6; s.boreStroke = 0.83; s.compression = 9.6; s.idle = 760; s.redline = 7200; s.inertia = 0.085;
@@ -1766,7 +1797,7 @@ public:
         tp += dt;
         double gas = 0, brk = 0;
         auto next = [&] { ++phase; tp = 0; };
-        e.setClutch(0); e.setAutomatic(false);
+        e.setClutch(0); e.setAutomatic(false); e.setStall(false);
         if (s.propeller) {                                                       // aircraft run-up
             switch (phase) {
                 case 0: gas = 0;                              if (tp > 5)  next(); break;
@@ -2012,7 +2043,7 @@ private:
 #endif
 
 // =============================================================================
-//  10. KEYBOARD AND SCREEN
+//  10. KEYBOARD, CONTROLLER AND SCREEN
 // =============================================================================
 
 // Send a UTF-8 string to the terminal in one go.
@@ -2146,6 +2177,109 @@ private:
     static void leave() { screenWrite(KEYS_OFF "\x1b[0m\x1b[?25h\x1b[?1049l"); }
 };
 
+#if defined(_WIN32)
+// XInput is loaded at run time: nothing to link, and the program still runs without it.
+// The layout is standard XInput. DualShock pads in XInput mode (DS4Windows, Steam) map
+// Cross=A, Circle=B, Square=X, Triangle=Y, L1/R1=LB/RB, L2/R2=LT/RT.
+class Gamepad {
+public:
+    Gamepad() {
+        const wchar_t* libs[] = {L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll"};
+        for (const wchar_t* name : libs) {
+            HMODULE h = LoadLibraryExW(name, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if (!h) continue;
+            getState = reinterpret_cast<GetStateFn>(reinterpret_cast<void*>(GetProcAddress(h, "XInputGetState")));
+            if (getState) { lib = h; break; }
+            FreeLibrary(h);
+        }
+    }
+    ~Gamepad() { if (lib) FreeLibrary(lib); }
+    Gamepad(const Gamepad&) = delete;
+    Gamepad& operator=(const Gamepad&) = delete;
+
+    bool connected() const { return slot >= 0; }
+    bool used() const { return activity; }
+    double gas() const { return gasLevel; }
+    double brake() const { return brakeLevel; }
+    double clutch() const { return clutchLevel; }
+
+    std::vector<int> poll() {
+        std::vector<int> keys;
+        activity = false;
+        if (!getState) return keys;
+        XINPUT_STATE st{};
+        if (slot >= 0 && getState(slot, &st) != ERROR_SUCCESS) {
+            slot = -1; havePrev = false; activity = false;
+            nextScan = Clock::time_point{};                     // one scan now for another pad, then throttle
+        }
+        if (slot < 0) {
+            const auto now = Clock::now();
+            if (now < nextScan) { gasLevel = brakeLevel = clutchLevel = 0; return keys; }
+            nextScan = now + std::chrono::milliseconds(1500);
+            for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i) {
+                if (getState(i, &st) != ERROR_SUCCESS) continue;
+                slot = static_cast<int>(i); havePrev = false; break;
+            }
+        }
+        if (slot < 0) { gasLevel = brakeLevel = clutchLevel = 0; return keys; }
+
+        const XINPUT_GAMEPAD& g = st.Gamepad;
+        if (!havePrev) { prev = g.wButtons; havePrev = true; }    // a button held at connect must be pressed again
+        const WORD pressed = static_cast<WORD>(g.wButtons & ~prev);
+        gasLevel = trigger(g.bRightTrigger);
+        brakeLevel = trigger(g.bLeftTrigger);
+        clutchLevel = clutchStick(g.sThumbLY);
+        for (const auto& b : buttons) if (pressed & b.bit) keys.push_back(b.key);
+        prev = g.wButtons;
+        if (!keys.empty() || gasLevel > 0 || brakeLevel > 0 || clutchLevel > 0) activity = true;
+        return keys;
+    }
+
+private:
+    using GetStateFn = DWORD (WINAPI *)(DWORD, XINPUT_STATE*);
+    using Clock = std::chrono::steady_clock;
+    struct Button { WORD bit; int key; };
+
+    GetStateFn getState = nullptr;
+    HMODULE lib = nullptr;
+    int slot = -1;
+    WORD prev = 0;
+    Clock::time_point nextScan{};
+    bool havePrev = false, activity = false;
+    double gasLevel = 0, brakeLevel = 0, clutchLevel = 0;
+
+    // Controller buttons return the same codes as the keyboard, so section 11 handles one set of actions.
+    Button buttons[14] = {
+        {XINPUT_GAMEPAD_RIGHT_SHOULDER, 'x'}, {XINPUT_GAMEPAD_LEFT_SHOULDER, 'z'},    // RB/LB: gear up/down
+        {XINPUT_GAMEPAD_B, 'g'}, {XINPUT_GAMEPAD_X, 't'}, {XINPUT_GAMEPAD_Y, 'a'},    // automatic, traction, auto-drive
+        {XINPUT_GAMEPAD_BACK, 'c'}, {XINPUT_GAMEPAD_START, 'e'}, {XINPUT_GAMEPAD_A, 'k'}, // mic, ignition, cold start
+        {XINPUT_GAMEPAD_LEFT_THUMB, ' '}, {XINPUT_GAMEPAD_RIGHT_THUMB, 'r'},           // blip, record
+        {XINPUT_GAMEPAD_DPAD_LEFT, KLeft}, {XINPUT_GAMEPAD_DPAD_RIGHT, KRight},        // engine
+        {XINPUT_GAMEPAD_DPAD_UP, '+'}, {XINPUT_GAMEPAD_DPAD_DOWN, '-'},                // volume
+    };
+
+    static double trigger(BYTE v) {
+        return v <= XINPUT_GAMEPAD_TRIGGER_THRESHOLD ? 0.0
+             : std::min(1.0, static_cast<double>(v - XINPUT_GAMEPAD_TRIGGER_THRESHOLD) / (255 - XINPUT_GAMEPAD_TRIGGER_THRESHOLD));
+    }
+    // Pulling the left stick down presses the clutch pedal, like a real foot; centred is released.
+    static double clutchStick(SHORT y) {
+        const double down = -static_cast<double>(y), dz = XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE;
+        return down <= dz ? 0.0 : std::min(1.0, (down - dz) / (32767.0 - dz));
+    }
+};
+#else
+class Gamepad {                                              // XInput is Windows only
+public:
+    std::vector<int> poll() { return {}; }
+    bool connected() const { return false; }
+    bool used() const { return false; }
+    double gas() const { return 0; }
+    double brake() const { return 0; }
+    double clutch() const { return 0; }
+};
+#endif
+
 static std::string bar(double x, int width, double redFrom = 2) {
     static const char* part[8] = {" ", "\u258F", "\u258E", "\u258D", "\u258C", "\u258B", "\u258A", "\u2589"};
     x = clampd(x, 0, 1);
@@ -2187,7 +2321,7 @@ static int runInteractive() {
     int cmdShift = 0; bool cmdIgnition = false, cmdCold = false, cmdAuto = false;
     Telemetry shown; std::vector<float> recorded; bool recording = false;
     std::atomic<double> thrCmd{0}, brakeCmd{0}, clutchCmd{0}, cpu{0};
-    std::atomic<bool> autoOn{false}, autoGear{false}, traction{true}, tooFast{false};
+    std::atomic<bool> autoOn{false}, autoGear{false}, traction{true}, tooFast{false}, stallOpt{false};
 
     int current = 0;
     auto running = std::make_unique<Engine>(specs[0]);
@@ -2206,8 +2340,8 @@ static int runInteractive() {
             if (cmdCold) { running->coldStart(); cmdCold = false; }
             if (cmdAuto) { cmdAuto = false; driver.reset(); if (!autoOn) running->neutral(); }
         }
-        if (autoOn) driver.drive(*running, frames / static_cast<double>(RATE));
-        else { running->setThrottle(thrCmd); running->setBrake(brakeCmd); running->setClutch(clutchCmd); running->setAutomatic(autoGear); }
+        if (autoOn) { running->setStall(false); driver.drive(*running, frames / static_cast<double>(RATE)); }
+        else { running->setStall(stallOpt); running->setThrottle(thrCmd); running->setBrake(brakeCmd); running->setClutch(clutchCmd); running->setAutomatic(autoGear); }
         running->setTraction(traction);
 
         if (next) {                                       // fade the old engine out, the new one in
@@ -2236,10 +2370,11 @@ static int runInteractive() {
         return 1;
     }
 
-    Console con; WavWriter wav; std::string note; int recCount = 0;
+    Console con; Gamepad pad; WavWriter wav; std::string note; int recCount = 0;
     double latched = 0, blip = 0; unsigned frame = 0;
     auto last = std::chrono::steady_clock::now(), start = last;
     double noteUntil = 0;
+    bool padWas = false, padDriving = false, usingPad = false;
 
     while (!g_quit) {
         const auto now = std::chrono::steady_clock::now();
@@ -2247,8 +2382,19 @@ static int runInteractive() {
         last = now; blip -= dt;
         auto say = [&](const std::string& s) { note = s; noteUntil = T + 4; };
 
+        std::vector<int> keys = con.poll();
+        if (!keys.empty()) usingPad = false;
+        for (int k : pad.poll()) keys.push_back(k);
+        if (pad.used()) usingPad = true;
+        if (pad.connected() != padWas) {
+            padWas = pad.connected(); usingPad = padWas;
+            say(padWas ? "Controller connected" : "Controller disconnected");
+        }
+        const double padGas = pad.gas(), padBrake = pad.brake();
+        const bool padOnPedals = padGas > 0.02 || padBrake > 0.02;
+
         int want = current;
-        for (int k : con.poll()) {
+        for (int k : keys) {
             if (k >= 'A' && k <= 'Z') k += 32;
             if (k == 'q' || k == 3) g_quit = true;
             else if (k == 'w' || k == 's') { if (autoOn) { autoOn = false; say("Auto-drive off, you have the pedals"); } latched = 0; }
@@ -2261,8 +2407,9 @@ static int runInteractive() {
             else if (k == 'e') { std::lock_guard<std::mutex> l(mx); cmdIgnition = true; }
             else if (k == 'k') { autoOn = false; latched = 0; say("Cold start: the engine stops first"); std::lock_guard<std::mutex> l(mx); cmdCold = true; }
             else if (k == 'a') { autoOn = !autoOn; std::lock_guard<std::mutex> l(mx); cmdAuto = true; }
-            else if (k == 'g') { autoGear = !autoGear; say(autoGear ? "Automatic gearbox: just use the gas and brake" : "Manual gearbox: X shifts up, Z shifts down"); }
+            else if (k == 'g') { autoGear = !autoGear; say(autoGear ? "Automatic gearbox: just use the gas and brake" : "Manual gearbox: X/Z or RB/LB shift up/down"); }
             else if (k == 't') { traction = !traction; say(traction ? "Traction control on" : "Traction control off: expect wheelspin"); }
+            else if (k == 'l') { stallOpt = !stallOpt; say(stallOpt ? "Stalling on: let the clutch out at idle to stall" : "Stalling off: clutch launch assist on"); }
             else if (k == 'c') studio.mic = (studio.mic + 1) % 3;
             else if (k == '+' || k == '=') studio.volume = std::min(1.5, studio.volume + 0.1);
             else if (k == '-') studio.volume = std::max(0.0, studio.volume - 0.1);
@@ -2278,14 +2425,19 @@ static int runInteractive() {
                 }
             }
         }
+        if (padOnPedals && !padDriving) {
+            latched = 0;
+            if (autoOn) { autoOn = false; say("Auto-drive off, you have the pedals"); }
+        }
+        padDriving = padOnPedals;
         if (want != current) {
             current = want; latched = 0;
             auto e = std::make_unique<Engine>(specs[current]); e->setCold(0); e->start();     // K plays the cold start
             std::lock_guard<std::mutex> l(mx); incoming = std::move(e);
         }
-        thrCmd = std::max({con.gasLevel(), latched, blip > 0 ? 0.85 : 0.0});
-        brakeCmd = con.braking ? 0.85 : 0.0;
-        clutchCmd = con.clutch ? 1.0 : 0.0;
+        thrCmd = std::max({con.gasLevel(), padGas, latched, blip > 0 ? 0.85 : 0.0});
+        brakeCmd = std::max(con.braking ? 0.85 : 0.0, padBrake);
+        clutchCmd = std::max(con.clutch ? 1.0 : 0.0, pad.clutch());
         if (tooFast.exchange(false)) say("Too fast for that gear: it would over-rev the engine");
 
         Telemetry t; std::vector<float> rec; std::unique_ptr<Engine> dead; bool isRec;
@@ -2331,13 +2483,19 @@ static int runInteractive() {
                           : std::fabs(t.slip) > 0.3 && t.kmh > 1 ? (t.slip > 0 ? "\x1b[1;38;5;196mwheelspin\x1b[0m" : "\x1b[1;38;5;196mwheels locking\x1b[0m")
                           : t.traction ? "\x1b[38;5;214mtraction control\x1b[0m"
                           : t.clutchSlip ? "\x1b[38;5;245mclutch slipping\x1b[0m" : "";
-        std::snprintf(line, sizeof line, "  %s  %s  %s", t.running ? "\x1b[38;5;78mengine running\x1b[0m" : "\x1b[38;5;214mengine off (E to start)\x1b[0m",
+        std::snprintf(line, sizeof line, "  %s  %s  %s", t.running ? "\x1b[38;5;78mengine running\x1b[0m" : t.starting ? "\x1b[38;5;214mengine starting\x1b[0m" : "\x1b[38;5;214mengine off (E or Start to start)\x1b[0m",
                       isRec ? "\x1b[38;5;196m\u25CF recording\x1b[0m " : "", doing);
         put(line);
         put("");
-        put("  \x1b[1mW\x1b[0m/\u2191 gas  \x1b[1mS\x1b[0m/\u2193 brake  \x1b[1mV\x1b[0m clutch  \x1b[1mSpace\x1b[0m blip  \x1b[1m0-9\x1b[0m hold throttle  \x1b[1mX\x1b[0m/\x1b[1mZ\x1b[0m gear up/down");
-        put("  \x1b[1mG\x1b[0m automatic gearbox  \x1b[1mT\x1b[0m traction control  \x1b[1mE\x1b[0m ignition  \x1b[1mA\x1b[0m auto-drive");
-        put("  \x1b[1m\u2190 \u2192\x1b[0m engine  \x1b[1mK\x1b[0m cold start  \x1b[1mC\x1b[0m mic  \x1b[1mR\x1b[0m record  \x1b[1m+/-\x1b[0m volume  \x1b[1mQ\x1b[0m quit");
+        if (usingPad) {
+            put("  \x1b[1mRT\x1b[0m gas  \x1b[1mLT\x1b[0m brake  \x1b[1mRB\x1b[0m/\x1b[1mLB\x1b[0m gear up/down  \x1b[1mLS down\x1b[0m clutch  \x1b[1mD-pad L/R\x1b[0m engine");
+            put("  \x1b[1mB\x1b[0m automatic gearbox  \x1b[1mX\x1b[0m traction control  \x1b[1mY\x1b[0m auto-drive  \x1b[1mL3\x1b[0m blip  \x1b[1mA\x1b[0m cold start");
+            put("  \x1b[1mStart\x1b[0m ignition  \x1b[1mBack\x1b[0m mic  \x1b[1mR3\x1b[0m record  \x1b[1mD-pad U/D\x1b[0m volume  \x1b[1mQ\x1b[0m quit");
+        } else {
+            put("  \x1b[1mW\x1b[0m/\u2191 gas  \x1b[1mS\x1b[0m/\u2193 brake  \x1b[1mV\x1b[0m clutch  \x1b[1mSpace\x1b[0m blip  \x1b[1m0-9\x1b[0m hold throttle  \x1b[1mX\x1b[0m/\x1b[1mZ\x1b[0m gear up/down");
+            put("  \x1b[1mG\x1b[0m automatic gearbox  \x1b[1mT\x1b[0m traction control  \x1b[1mE\x1b[0m ignition  \x1b[1mA\x1b[0m auto-drive");
+            put("  \x1b[1m\u2190 \u2192\x1b[0m engine  \x1b[1mK\x1b[0m cold start  \x1b[1mC\x1b[0m mic  \x1b[1mR\x1b[0m record  \x1b[1m+/-\x1b[0m volume  \x1b[1mQ\x1b[0m quit");
+        }
         std::string warn = cpu > 0.9 ? "This computer cannot keep up; build with optimisation (-O2)" : "";
         o += "  \x1b[38;5;214m" + (T < noteUntil ? note : warn) + "\x1b[0m\x1b[K\x1b[J";
         screenWrite(o);
