@@ -1163,7 +1163,8 @@ private:
         slip = (wheel - vel) / std::max(1.5, std::max(wheel, vel));
         tyreF = m * 9.81 * spec.grip * std::sin(1.5 * std::atan(8.5 * slip));
         const double stop = brake * std::min(9.0, spec.grip * 10.5) * m;
-        const double top = spec.vmax / 3.6, dragK = peakTorque * 0.85 * gTop / (top * top);
+        // Drag set so each vehicle reaches about vmax at redline in top gear, not well short of it.
+        const double top = spec.vmax / 3.6, dragK = peakTorque * 0.50 * gTop / (top * top);
         const double before = vel;
         wheel += DT / mw * (drive - tyreF - 0.35 * stop * clampd(wheel * 8, 0, 1));
         vel   += DT / m * (tyreF - 0.65 * stop * clampd(vel * 8, 0, 1) - 0.12 * m * clampd(vel * 4, 0, 1) - dragK * vel * vel);
