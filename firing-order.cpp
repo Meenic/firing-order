@@ -633,7 +633,7 @@ private:
                 cutSpark = !(swapped && omega < wt * 1.05) && shiftT < S * 1.2 + 0.15;
                 open = S * 0.3; close = S * 0.6;
                 biteTo = swapped ? 1 : 0;
-                if (!swapped && bite < 0.1 && shiftT > S * 0.5) { swapGear(); locked = true; }
+                if (!swapped && bite < 0.1 && shiftT > S * 0.5) { swapGear(); locked = wt > idleW * 1.1; }
                 if (swapped && bite > 0.99 && !cutSpark) finishShift();
             } else if (shiftTo > shiftFrom && shiftFrom > 0) {                              // foot lifts, clutch, lever, clutch, foot down
                 want = swapped ? pedal * smooth01((bite - 0.25) / 0.6) : 0;
