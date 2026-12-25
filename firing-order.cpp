@@ -711,7 +711,8 @@ private:
         const double err = clampd((spec.idle * goal - r) / spec.idle, -1, 1);
         rateLP += ((r - lastRpm) / (DT * spec.idle) - rateLP) * DT * 12;    // idle speeds gained per second
         lastRpm = r;
-        if (ignition && !holdRpm && r < spec.idle * 2.2 && thrLP < 0.03 && catchT <= 0 && !(gear > 0 && locked))
+        if (ignition && !holdRpm && r < spec.idle * 2.2 && (thrLP < 0.03 || (spec.diesel && r < spec.idle)) && catchT <= 0 && !(gear > 0 && locked)
+            && !(spec.diesel && idleTrim + 0.30 * err <= 0))            // no fuel left to take away
             idleTrim = clampd(idleTrim + clampd(err, -0.3, 0.4) * DT * (startT >= 0 ? 3 : 1) * (spec.diesel ? 0.35 : 0.014), 0.0005, spec.diesel ? 0.45 : 0.08);
         // A cold diesel gets a rich shot of fuel until it first reaches idle.
         if (starter > 0) firstFuel = spec.diesel && !plain;
