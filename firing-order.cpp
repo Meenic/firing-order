@@ -321,6 +321,7 @@ public:
     }
     void release()                  { holdRpm = false; }                 // back to finding its own speed
     void click(double strength = 9) { clunk = strength; }                // the sound of a gear going in
+    void setFiring(int cylinder, bool on) { cyls.at(cylinder).fires = on; }   // off = misfires, still pumps air; from 0, as in spec.cyl
 
     enum class Shift { Ok, AtEnd, TooFast };
     Shift shift(int dir) {
@@ -402,7 +403,7 @@ private:
         double V = 0, P = PATM, T = 400, m = 0, mf = 0;   // volume, pressure, temp, mass, fresh mass
         double back = 0;                                   // burnt gas pushed back into the intake
         double Q = 0, xb = 0, burnStart = 0, burnDur = 50; // heat release
-        bool   armed = true, burning = false;
+        bool   armed = true, burning = false, fires = true;
         double Ux = 0;                                     // last exhaust flow
         double trim = 1;                                   // each cylinder is a little different
         double Pcc = PATM;                                 // crankcase pressure (two-stroke)
@@ -776,7 +777,7 @@ private:
         c.burning = false;
 
         if (spec.diesel) {
-            if (!ignition || limiting || catchT > 0) return;
+            if (!ignition || limiting || catchT > 0 || !c.fires) return;
             double full = c.mf * 1.75e6;
             c.Q = full * std::min(1.0, thr) * (1 + spec.burnVar * rng.gauss()) * c.trim;
             if (rpm() > spec.redline * 0.97) c.Q *= clampd((spec.redline * 1.03 - rpm()) / (spec.redline * 0.06), 0, 1);
@@ -801,7 +802,7 @@ private:
             if (rng.uni() < crackle * 0.45 * fuelCut) { late = 48 + 25 * rng.uni(); eff *= 0.95; }
             else if (rng.uni() < fuelCut) { banks[c.s.bank].fuel += c.mf * crackle * 0.6; return; }
         }
-        if (!fire) {
+        if (!fire || !c.fires) {
             if (startT < 0 || (startT > 0 && thrLP > 0.05 && !cough)) banks[c.s.bank].fuel += c.mf * (0.25 + spec.crackle);        // unburnt mixture leaves
             return;
         }
