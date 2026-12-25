@@ -1643,6 +1643,21 @@ static std::vector<EngineSpec> makeEngines() {
         s.grip = 1.10; s.pedalTime = 0.10;
     });
 
+    add("Apollo Moon Buggy", "4x 0.25 hp DC hub motors, 80:1 harmonic drives, pure electric whine", [](EngineSpec& s) {
+        // 12 micro-pulses remove low-frequency chug; enough real displacement to rev cleanly to 10k
+        s.cyl = layout(even(12), {0}, {0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15});
+        s.litres = 0.45; s.boreStroke = 1.2; s.compression = 9.5; s.breath = 1.0;
+        s.idle = 900; s.redline = 10000; s.inertia = 0.06; s.burnVar = 0.0;
+        // Three ultra-damped segments bury the exhaust wave far below the gear whine
+        s.exhaust = {{0.60, 0.015, 60, 0.05}, {0.60, 0.015, 60, 0.05}, {0.60, 0.015, 60, 0.05}};
+        s.steep = 0.0; s.exNoise = 0.0; s.crackle = 0.0; s.inLevel = 0.0;
+        // Let the harmonic-drive whine carry almost 100% of the normalized output
+        s.mechLevel = 0.15; s.gearWhine = 10.0;
+        s.block = {{2400, 4800, 7500}};
+        s.mass = 700; s.vmax = 18; s.gears = 2; s.spread = 2.0; s.shiftTime = 0.05;
+        s.grip = 1.80; s.squeal = 0.0;             // zero wheelspin, tied directly to ground speed
+    });
+
     return list;
 }
 
