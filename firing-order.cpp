@@ -58,6 +58,7 @@
   #include <dlfcn.h>
   #include <fcntl.h>
   #include <signal.h>
+  #include <sys/ioctl.h>
   #include <termios.h>
   #include <unistd.h>
   #if defined(__APPLE__)
@@ -1885,6 +1886,7 @@ public:
             b[2 * i] = static_cast<unsigned char>(v & 255); b[2 * i + 1] = static_cast<unsigned char>((v >> 8) & 255);
         }
         std::fwrite(b.data(), 1, b.size(), f); n += static_cast<uint32_t>(b.size());
+        std::fseek(f, 0, SEEK_SET); header(); std::fseek(f, 0, SEEK_END);   // stays valid if the window is closed
     }
     void close() { if (f) { std::fseek(f, 0, SEEK_SET); header(); std::fclose(f); f = nullptr; } }
     bool active() const { return f != nullptr; }
@@ -2080,6 +2082,17 @@ public:
     bool gas = false, braking = false, clutch = false;
     bool realKeys = false;                                           // true once we know the terminal reports key-up
     double gasLevel() const { return gas ? (realKeys || repeating ? 1.0 : 0.35) : 0.0; }
+    static bool tooSmall() {                                         // under 80 x 24; false if unknown
+#if defined(_WIN32)
+        CONSOLE_SCREEN_BUFFER_INFO i;
+        if (!GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &i)) return false;
+        return i.srWindow.Right - i.srWindow.Left + 1 < 80 || i.srWindow.Bottom - i.srWindow.Top + 1 < 24;
+#else
+        winsize w{};
+        if (ioctl(1, TIOCGWINSZ, &w) != 0 || !w.ws_col || !w.ws_row) return false;
+        return w.ws_col < 80 || w.ws_row < 24;
+#endif
+    }
 
 #if defined(_WIN32)
     Console() {
@@ -2379,7 +2392,7 @@ static int runInteractive() {
     Console con; Gamepad pad; WavWriter wav; std::string note; int recCount = 0;
     double latched = 0, blip = 0; unsigned frame = 0;
     auto last = std::chrono::steady_clock::now(), start = last;
-    double noteUntil = 0;
+    double noteUntil = 0, limitUntil = 0;
     bool padWas = false, padDriving = false, usingPad = false;
 
     while (!g_quit) {
@@ -2413,7 +2426,8 @@ static int runInteractive() {
             else if (k == 'e') { std::lock_guard<std::mutex> l(mx); cmdIgnition = true; }
             else if (k == 'k') { autoOn = false; latched = 0; say("Cold start: the engine stops first"); std::lock_guard<std::mutex> l(mx); cmdCold = true; }
             else if (k == 'a') { autoOn = !autoOn; std::lock_guard<std::mutex> l(mx); cmdAuto = true; }
-            else if (k == 'g') { autoGear = !autoGear; say(autoGear ? "Automatic gearbox: just use the gas and brake" : "Manual gearbox: X/Z or RB/LB shift up/down"); }
+            else if ((k == 'g' || k == 't') && specs[want].propeller) continue;     // no gearbox or wheels
+            else if (k == 'g') { autoGear = !autoGear; say(autoGear ? "Automatic gearbox: just use the gas and brake" : usingPad ? "Manual gearbox: X/Z or RB/LB shift up/down" : "Manual gearbox: X/Z shift up/down"); }
             else if (k == 't') { traction = !traction; say(traction ? "Traction control on" : "Traction control off: expect wheelspin"); }
             else if (k == 'l') { stallOpt = !stallOpt; say(stallOpt ? "Stalling on: let the clutch out at idle to stall" : "Stalling off: clutch launch assist on"); }
             else if (k == 'c') studio.mic = (studio.mic + 1) % 3;
@@ -2449,12 +2463,14 @@ static int runInteractive() {
         Telemetry t; std::vector<float> rec; std::unique_ptr<Engine> dead; bool isRec;
         { std::lock_guard<std::mutex> l(mx); t = shown; rec.swap(recorded); dead = std::move(outgoing); isRec = recording; }
         dead.reset();
+        if (t.limiter) limitUntil = T + 0.2;                      // the limiter cuts in bursts
         if (wav.active() && !rec.empty()) wav.write(rec.data(), rec.size());
 
         std::this_thread::sleep_for(std::chrono::milliseconds(8));          // read keys often, draw less often
         if (++frame % 4) continue;
 
         // ---- draw ------------------------------------------------------------
+        if (Console::tooSmall()) { screenWrite("\x1b[HMake this window at least 80 x 24\x1b[K\x1b[J"); continue; }
         const EngineSpec& s = specs[current];
         std::string o = "\x1b[H"; char line[320];
         auto put = [&](const std::string& x) { o += x + "\x1b[K\r\n"; };
@@ -2475,12 +2491,13 @@ static int runInteractive() {
         const bool shiftNow = t.gear > 0 && t.gear < s.gears && t.rpm > s.redline * 0.93;
         std::snprintf(line, sizeof line, "  \x1b[1m%6.0f\x1b[0m rpm  ", t.rpm);
         put(line + bar(t.rpm / scale, 54, 1 / 1.08 - 0.03) +
-            (t.limiter ? " \x1b[1;38;5;196mLIMIT\x1b[0m" : shiftNow ? " \x1b[1;38;5;78m\u25B2 SHIFT\x1b[0m" : ""));
+            (T < limitUntil ? " \x1b[1;38;5;196mLIMIT\x1b[0m" : shiftNow ? " \x1b[1;38;5;78m\u25B2 SHIFT\x1b[0m" : ""));
         std::snprintf(line, sizeof line, "  %+6.2f g    ", std::fabs(t.g) < 0.005 ? 0.0 : t.g);
         put(line + gMeter(t.g, 54));
         put("  gas   " + bar(t.throttle, 26) + "   brake " + bar(t.brake, 12) + "   clutch " + bar(1 - t.clutch, 8));
         std::string g = s.propeller ? "prop" : (t.gear == 0 ? "N" : std::to_string(t.gear));
-        std::snprintf(line, sizeof line, "  gear \x1b[1m%-4s\x1b[0m  %3.0f km/h   %4.0f kW   %5.0f Nm   manifold %4.2f bar", g.c_str(), t.kmh, t.kw, t.nm, t.map * 1.013);
+        auto whole = [](double v) { return std::round(v) + 0.0; };   // never "-0"
+        std::snprintf(line, sizeof line, "  gear \x1b[1m%-4s\x1b[0m  %3.0f km/h   %4.0f kW   %5.0f Nm   manifold %4.2f bar", g.c_str(), whole(t.kmh), whole(t.kw), whole(t.nm), t.map * 1.013);
         put(line);
         std::snprintf(line, sizeof line, "  \x1b[38;5;245mgearbox\x1b[0m %s   \x1b[38;5;245mtraction\x1b[0m %s   \x1b[38;5;245mmic\x1b[0m %s   \x1b[38;5;245mvolume\x1b[0m %.0f%%",
                       s.propeller ? "none" : (autoOn ? "auto-drive" : autoGear ? "automatic" : "manual"), traction ? "on" : "off", micName(studio.mic), studio.volume * 100);
@@ -2489,7 +2506,7 @@ static int runInteractive() {
                           : std::fabs(t.slip) > 0.3 && t.kmh > 1 ? (t.slip > 0 ? "\x1b[1;38;5;196mwheelspin\x1b[0m" : "\x1b[1;38;5;196mwheels locking\x1b[0m")
                           : t.traction ? "\x1b[38;5;214mtraction control\x1b[0m"
                           : t.clutchSlip ? "\x1b[38;5;245mclutch slipping\x1b[0m" : "";
-        std::snprintf(line, sizeof line, "  %s  %s  %s", t.running ? "\x1b[38;5;78mengine running\x1b[0m" : t.starting ? "\x1b[38;5;214mengine starting\x1b[0m" : "\x1b[38;5;214mengine off (E or Start to start)\x1b[0m",
+        std::snprintf(line, sizeof line, "  %s  %s  %s", t.running ? "\x1b[38;5;78mengine running\x1b[0m" : t.starting ? "\x1b[38;5;214mengine starting\x1b[0m" : usingPad ? "\x1b[38;5;214mengine off (E or Start to start)\x1b[0m" : "\x1b[38;5;214mengine off (E to start)\x1b[0m",
                       isRec ? "\x1b[38;5;196m\u25CF recording\x1b[0m " : "", doing);
         put(line);
         put("");
@@ -2499,7 +2516,7 @@ static int runInteractive() {
             put("  \x1b[1mStart\x1b[0m ignition  \x1b[1mBack\x1b[0m mic  \x1b[1mR3\x1b[0m record  \x1b[1mD-pad U/D\x1b[0m volume  \x1b[1mQ\x1b[0m quit");
         } else {
             put("  \x1b[1mW\x1b[0m/\u2191 gas  \x1b[1mS\x1b[0m/\u2193 brake  \x1b[1mV\x1b[0m clutch  \x1b[1mSpace\x1b[0m blip  \x1b[1m0-9\x1b[0m hold throttle  \x1b[1mX\x1b[0m/\x1b[1mZ\x1b[0m gear up/down");
-            put("  \x1b[1mG\x1b[0m automatic gearbox  \x1b[1mT\x1b[0m traction control  \x1b[1mE\x1b[0m ignition  \x1b[1mA\x1b[0m auto-drive");
+            put("  \x1b[1mG\x1b[0m automatic gearbox  \x1b[1mT\x1b[0m traction control  \x1b[1mE\x1b[0m ignition  \x1b[1mA\x1b[0m auto-drive  \x1b[1mL\x1b[0m stalling");
             put("  \x1b[1m\u2190 \u2192\x1b[0m engine  \x1b[1mK\x1b[0m cold start  \x1b[1mC\x1b[0m mic  \x1b[1mR\x1b[0m record  \x1b[1m+/-\x1b[0m volume  \x1b[1mQ\x1b[0m quit");
         }
         std::string warn = cpu > 0.9 ? "This computer cannot keep up; build with optimisation (-O2)" : "";
@@ -2543,6 +2560,13 @@ static int selfTest(const std::vector<EngineSpec>& specs) {
     return failed ? 1 : 0;
 }
 
+// The whole argument as a number from lo to hi. `digits` lists the characters allowed.
+static bool number(const char* a, const char* digits, double lo, double hi, double& out) {
+    if (!*a || a[std::strspn(a, digits)]) return false;
+    char* end = nullptr; out = std::strtod(a, &end);
+    return !*end && out >= lo && out <= hi;
+}
+
 static int usage(int code) {
     std::puts("firing-order                                   live, interactive\n"
               "firing-order --list                            list the engines\n"
@@ -2567,16 +2591,21 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < specs.size(); ++i) std::printf("%2zu  %-22s %s\n", i + 1, specs[i].name.c_str(), specs[i].blurb.c_str());
         return 0;
     }
+    auto badSeconds = [](const char* a, double& sec) {
+        if (number(a, "0123456789.", 0.5, 3600, sec)) return false;
+        std::fprintf(stderr, "Seconds must be 0.5 to 3600\n"); return true;
+    };
     if ((cmd == "--render" || cmd == "--trace") && argc >= 4) {
-        const int n = std::atoi(argv[2]);
-        if (n < 1 || n > static_cast<int>(specs.size())) { std::fprintf(stderr, "Engine number must be 1 to %zu\n", specs.size()); return 1; }
-        const double sec = argc > 4 ? clampd(std::atof(argv[4]), 0.5, 3600) : 30;
-        const int mic = argc > 5 ? static_cast<int>(clampd(std::atoi(argv[5]), 0, 2)) : 0;
-        return renderFile(specs[n - 1], argv[3], sec, mic, cmd == "--trace") ? 0 : 1;
+        double n = 0, sec = 30, mic = 0;
+        if (!number(argv[2], "0123456789", 1, static_cast<double>(specs.size()), n)) { std::fprintf(stderr, "Engine number must be 1 to %zu\n", specs.size()); return 1; }
+        if (argc > 4 && badSeconds(argv[4], sec)) return 1;
+        if (argc > 5 && !number(argv[5], "0123456789", 0, 2, mic)) { std::fprintf(stderr, "Mic must be 0 to 2\n"); return 1; }
+        return renderFile(specs[static_cast<size_t>(n) - 1], argv[3], sec, static_cast<int>(mic), cmd == "--trace") ? 0 : 1;
     }
     if (cmd == "--render-all" && argc >= 3) {
+        double sec = 30;
+        if (argc > 3 && badSeconds(argv[3], sec)) return 1;
         std::error_code ec; std::filesystem::create_directories(argv[2], ec);     // a failure shows up when writing
-        const double sec = argc > 3 ? clampd(std::atof(argv[3]), 0.5, 3600) : 30;
         for (size_t i = 0; i < specs.size(); ++i) {
             char num[24]; std::snprintf(num, sizeof num, "%02d_", static_cast<int>(i + 1));
             std::string f = specs[i].name; for (char& c : f) if (c == ' ') c = '_';
