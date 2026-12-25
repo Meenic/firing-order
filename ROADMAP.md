@@ -2,7 +2,7 @@
 
 What comes next, in order. This is a hobby project, so there are no dates.
 
-## v1.3
+## v1.4
 
 - [ ] A 3.6 L flat-plane V8 in the style of the Ferrari 360 Challenge
 - [ ] Peak reading on the g-meter
