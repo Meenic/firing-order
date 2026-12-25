@@ -756,8 +756,8 @@ private:
             if (lastThr - thrLP > 0.35 && boost > 0.22e5 && bovT <= 0 && spec.bov != Valve::None) {
                 bovT = spec.bov == Valve::BlowOff ? 0.55 : 0.95;
                 bovAmp = clampd(boost / (spec.boostBar * 1e5), 0, 1); bovPhase = 0;
-                if (spec.bov == Valve::BlowOff) turbo *= 0.8;
             }
+            if (spec.bov == Valve::BlowOff && bovT > 0.52) turbo -= turbo * DT / 0.135;      // loses 20% in 30 ms; at once clicks
             lastThr += (thrLP - lastThr) * DT * 9;
         } else if (spec.blown == Blown::Roots) {
             boost = spec.boostBar * 1e5 * smooth01(thr * 1.3) * clampd(r / red * 1.8, 0, 1);
