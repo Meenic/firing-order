@@ -446,7 +446,7 @@ private:
     // gearbox and clutch
     int    gear = 0, shiftFrom = 0, shiftTo = 0, queued = 0;
     bool   shifting = false, swapped = false, quick = false, locked = false, automatic = false, launchHold = false;
-    double shiftT = 0, bite = 1, twist = 0, shaftT = 0, autoWait = 0, userHold = 0, matchedT = 0;
+    double shiftT = 0, bite = 1, twist = 0, shaftT = 0, autoWait = 0, userHold = 0, matchedT = 0, flatT = 0;
     // car
     double vel = 0, accel = 0, wheel = 0, slip = 0, tyreF = 0, gTop = 1, tcCut = 0, tcHeld = 0, showT = 0;
     bool   tcOn = true;
@@ -662,13 +662,15 @@ private:
         want *= 1 - 0.8 * tcCut;
     }
     void automaticShifts() {
-        if (autoWait > 0) { autoWait -= DT; return; }
+        if (autoWait > 0) { autoWait -= DT; flatT = 0; return; }
         const double red = spec.redline, r = rpm();
         if (!ignition || r < spec.idle * 0.7) return;
         if (gear == 0) { if (pedal > 0.03) shift(+1); return; }
         const double up = std::max(spec.idle * 1.8, red * (0.29 + 0.685 * pedal));
         const double down = red * std::max(0.17 + 0.55 * pedal, brake > 0.1 ? 0.32 + 0.34 * brake : 0.0);
-        if (gear < spec.gears && locked && pedal > 0.02 && r > up && std::fabs(slip) < 0.25) shift(+1);
+        // Some cars run out of pull before they reach `up`.
+        flatT = pedal > 0.02 && brake < 0.05 && r > red * 0.8 && accel < 0.1 ? flatT + DT : 0;
+        if (gear < spec.gears && locked && pedal > 0.02 && (r > up || flatT > 0.5) && std::fabs(slip) < 0.25) shift(+1);
         else if (gear > 1 && gearRpm(gear - 1) < down) shift(-1);
     }
 
