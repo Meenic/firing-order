@@ -181,10 +181,10 @@ struct Pipe {
         lossF.set(lossHz); lossB.set(lossHz);
         g = gain; steep = steepness;
     }
-    void arrive(double speed) {     // speed: relative speed of sound (hot gas is faster)
+    void arrive(double speed, double rasp = 1) {     // speed: relative speed of sound (hot gas is faster)
         double d = D / speed;
         // Finite-amplitude waves: crests catch up with troughs and form shock fronts.
-        double k = clampd(outF * 8.9e-6 * steep, -0.14, 0.14);
+        double k = clampd(outF * 8.9e-6 * steep * rasp, -0.14, 0.14);
         shF += 0.25 * (k - shF);
         outF = lossF.lp(fwd.read(std::max(1.0, d * (1 - shF)))) * g;
         outB = lossB.lp(bwd.read(std::max(1.0, d))) * g;
@@ -264,7 +264,7 @@ struct EngineSpec {
     std::vector<PipeSpec> exhaust;               // per bank, collector to tip
     int    crossAfter = -1;                      // X-pipe after this exhaust section
     double crossMix = 0;
-    double steep = 1.0;                          // exhaust rasp
+    double steep = 1.0, topRasp = 1;             // exhaust rasp, share of it left near the redline
     double exNoise = 1.0, idleHiss = 1.0;        // turbulence hiss
     double intakeHiss = 1.0, turboHiss = 1.0;    // the same at the air inlet and in the compressor
     double airHz = 11000;                        // distance to the listener dulls the exhaust
@@ -397,8 +397,9 @@ public:
         if (thetaDeg >= cycle) thetaDeg -= cycle;
 
         const double gasSpeed = 0.86 + 0.18 * heat;
-        for (auto& h : headers) { h.pipe.arrive(gasSpeed); h.U = 0; }
-        for (auto& b : banks) for (auto& p : b.pipes) p.arrive(gasSpeed);
+        const double rasp = 1 - (1 - spec.topRasp) * smooth01((rpm() / spec.redline - 0.86) / 0.08);
+        for (auto& h : headers) { h.pipe.arrive(gasSpeed, rasp); h.U = 0; }
+        for (auto& b : banks) for (auto& p : b.pipes) p.arrive(gasSpeed, rasp);
 
         double torque = 0, knock = 0, runnerFlow = 0;
         for (auto& c : cyls) {
@@ -685,8 +686,7 @@ private:
         alpha += ((omega - lastOmega) / DT - alpha) * DT * 70; lastOmega = omega;          // crank acceleration
         want = pedal; cutSpark = false;
         double biteTo = 1, open = 0.045, close = 0.12;
-        launchHold = spec.crackle >= 0.3 && !spec.diesel && ignition && gear == 1 && !shifting
-                     && brake > 0.35 && pedal > 0.75 && vel < 0.7;
+        launchHold = ignition && gear == 1 && !shifting && brake > 0.35 && pedal > 0.75;
         if (launchHold) launchAssist = 2.0; else if (launchAssist > 0) launchAssist -= DT;
 
         if (shifting) {
@@ -1231,7 +1231,8 @@ private:
                 const double bitePoint = idleW * 1.42 * (1 - lift) + (idleW + 0.34 * (redW - idleW)) * lift;
                 engage *= launchHold ? 0 : smooth01((omega - 0.82 * bitePoint) / (0.55 * bitePoint));
             } else if (launchHold) engage = 0;
-            if (std::fabs(d) < 0.012 * redW && wg > idleW * 1.15 && bite > 0.9 && clutchPedal < 0.1) locked = true;
+            const bool spin = launchAssist > 0 && slip > 0.3;                    // locked to spinning wheels, the revs would drop with them
+            if (!spin && std::fabs(d) < 0.012 * redW && wg > idleW * 1.15 && bite > 0.9 && clutchPedal < 0.1) locked = true;
         }
         const double cap = peakTorque * 2.3 * engage * std::sqrt(engage);
         if (cap < 1e-6) { twist = shaftT = 0; return 0; }
@@ -1792,7 +1793,7 @@ static std::vector<EngineSpec> makeEngines() {
         s.breath = 1.3; s.evo = 118; s.evc = 386; s.ivo = 334; s.ivc = 606; s.friction = 1.4;
         s.headerDia = 0.036;
         s.exhaust = {{0.44, 0.052, 13000, 0.98}, {0.44, 0.107, 8800, 0.955}, {0.115, 0.054, 13000, 0.99}};
-        s.steep = 1.25; s.airHz = 7800; s.idleHiss = 0.65; s.deep = 0.1; s.crackle = 0.45; s.runnerLen = 0.15; s.plenum = 2.2; s.ductLen = 0.3;
+        s.steep = 1.25; s.topRasp = 0; s.airHz = 7800; s.idleHiss = 0.65; s.deep = 0.1; s.crackle = 0.45; s.runnerLen = 0.15; s.plenum = 2.2; s.ductLen = 0.3;
         s.inLevel = 0.45; s.mechLevel = 0.18; s.chatter = 0.03; s.mass = 270; s.vmax = 299; s.gears = 6; s.spread = 2.6; s.shiftTime = 0.055;
         s.block = {{1300, 2700, 4800}};
         s.grip = 1.00; s.squeal = 0.7; s.pedalTime = 0.13;
