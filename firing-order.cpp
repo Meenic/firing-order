@@ -265,6 +265,7 @@ struct EngineSpec {
     double crackle = 0.0;                        // pops on the overrun, 0..1
     double catalyst = 0.0;                       // catalytic converters burn up stray fuel before it can pop, 0..1
     double exLevel = 1, inLevel = 0.35, mechLevel = 0.18, gearWhine = 0;
+    double dryClutch = 0;                        // rattle of a dry clutch's loose plates, 0..1
     std::array<double, 3> block{{850, 1900, 3600}};      // structure resonances, Hz
 
     double mass = 1400, vmax = 260;              // vehicle
@@ -294,7 +295,7 @@ public:
 
     // Engines with another seed differ a little, like two cars of the same model.
     explicit Engine(const EngineSpec& s, bool calibrate = true, uint32_t seed = 0) : spec(s) {
-        for (Rng* r : {&rng, &camNoise, &grit}) r->s *= 2 * seed + 1;    // odd, so never 0
+        for (Rng* r : {&rng, &camNoise, &grit, &plates}) r->s *= 2 * seed + 1;    // odd, so never 0
         build();
         if (calibrate) calibrateLevels();
     }
@@ -426,7 +427,7 @@ private:
     Pipe duct;
     OnePole ductTip, inNoise;
     Rng rng;
-    Rng camNoise{0x94ac3721u}, grit;
+    Rng camNoise{0x94ac3721u}, grit, plates{0x5bd1e995u};
     double cam = 0, seat = 0;                     // injector knock: cam load, needle closing
     Biquad head, needle;
 
@@ -475,6 +476,7 @@ private:
 
     Biquad res[3], cog[3];
     double grind = 0, pullAvg = 8, tooth = 0, thud = 0, breath = 0; OnePole cogLp;     // see starterSound()
+    double clink = 0; Biquad basket[3];           // see clutchRattle()
     double tick = 0, ringing = 0; OnePole tickLp, knockHp, mechLp, ringLp1, ringLp2;
 
     double gEx = 1, gIn = 1, gMech = 1;
@@ -547,6 +549,7 @@ private:
         if (spec.pumpInjector) { head.bandpass(690, 1.1, SR); needle.bandpass(2150, 1.4, SR); }
         grit.s ^= static_cast<uint32_t>(spec.redline * 977 + spec.litres * 1e5);       // no two starters share their noise
         motor = pickStarter();
+        basket[0].bandpass(1450, 9, SR); basket[1].bandpass(2350, 12, SR); basket[2].bandpass(3600, 14, SR);
         const double mp = motor.pitch;
         cog[0].bandpass(620 * mp, 0.9, SR); cog[1].bandpass(1350 * mp, 0.8, SR); cog[2].bandpass(2800 * mp, 0.8, SR); cogLp.set(2200 * mp);
         tickLp.set(5500); knockHp.set(700); mechLp.set(9000); ringLp1.set(1000); ringLp2.set(1000);
@@ -1209,12 +1212,25 @@ private:
         }
 
         mech += starterSound();
+        if (spec.dryClutch > 0) mech += clutchRattle();
         if (spec.gearWhine > 0 && gear > 0 && !spec.propeller) {            // straight-cut gears
             phGear += wheel * gTop * (1.6 + 0.12 * gear) * 7.0 * DT;
             if (phGear > 2 * PI) phGear -= 2 * PI * std::floor(phGear / (2 * PI));
             const double l = 0.3 + clampd(std::fabs(shaftT) / peakTorque, 0, 1);
             mech += (std::sin(phGear) + 0.4 * std::sin(2 * phGear)) * spec.gearWhine * l * 0.05 * clampd(vel / 25, 0, 1);
         }
+    }
+    // Loose plates clink in their basket when no torque presses them against it: at idle, and most with
+    // the clutch pulled in. Above idle they are flung outwards and go quiet.
+    double clutchRattle() {
+        const double idleW = spec.idle * 2 * PI / 60;
+        const double unloaded = 1 - clampd(5 * std::fabs(shaftT) / peakTorque, 0, 1);
+        const double slow = 1 - smooth01((omega / idleW - 1.3) / 2.7);
+        // Single knocks that make the metal ring. Noise bursts sound like static here.
+        if (plates.uni() < DT * omega * 0.9 * (1 + 0.8 * std::cos(thetaDeg * PI / 180))) clink += 0.2 + 0.8 * plates.uni();
+        clink -= clink * DT * 6000;
+        const double y = basket[0].run(clink) + 0.7 * basket[1].run(clink) + 0.4 * basket[2].run(clink);
+        return y * spec.dryClutch * unloaded * slow * (0.55 + 0.45 * clutchPedal);
     }
     // Four kinds of starter, then fitted to the engine. Wait: extra seconds of cold cranking. Pitch: how
     // bright the gears are. Lug: how much each compression slows it. Kick: no motor, a boot on a lever.
@@ -1692,6 +1708,23 @@ static std::vector<EngineSpec> makeEngines() {
         s.inLevel = 0.55;                          // AutoZone cone filter sucking hot engine-bay air
         s.mass = 1080; s.vmax = 195; s.gears = 5; s.spread = 3.5; s.shiftTime = 0.25;
         s.grip = 0.60;                             // FWD on bald all-seasons
+    });
+
+    add("Ducati Monster 900", "904 cc desmo L-twin, dry clutch rattle", [](EngineSpec& s) {
+        // 1993-1999, carburettors. 92 x 68 mm, 90 degrees, one shared crankpin: firing gaps of 270 and 450 degrees.
+        // Each cylinder has its own pipe and muffler, joined by a crossover under the engine.
+        s.cyl = layout({0, 270}, {0, 1}, {0.55, 0.72});
+        s.litres = 0.904; s.boreStroke = 1.353; s.compression = 9.2; s.idle = 1200; s.redline = 9000; s.inertia = 0.055;
+        s.breath = 1.8; s.friction = 0.6; s.evo = 122; s.evc = 380; s.ivo = 340; s.ivc = 592; s.burnVar = 0.07; s.burnDur = 60;
+        s.headerDia = 0.0375;
+        s.exhaust = {{0.55, 0.0375, 11000, 0.98}, {0.42, 0.095, 6500, 0.95}, {0.08, 0.042, 12000, 0.99}};
+        s.crossAfter = 0; s.crossMix = 0.40; s.steep = 1.25; s.exNoise = 1.2; s.crackle = 0.40;
+        s.runnerLen = 0.18; s.plenum = 0.8; s.ductLen = 0.18;
+        s.inLevel = 0.45; s.mechLevel = 0.28;      // air-cooled fins and desmo rockers: a busy top end
+        s.dryClutch = 0.4;
+        s.mass = 280; s.vmax = 225; s.gears = 6; s.spread = 2.9; s.shiftTime = 0.14;    // with rider; tops out near 200 km/h
+        s.block = {{950, 2100, 4100}};
+        s.grip = 0.95; s.squeal = 0.7; s.pedalTime = 0.14;
     });
 
     return list;
