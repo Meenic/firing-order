@@ -2019,6 +2019,8 @@ static std::vector<EngineSpec> makeEngines() {
     });
 
     add("Ducati Monster 900", "904 cc desmo L-twin, dry clutch rattle", [](EngineSpec& s) {
+        s.reductionStart = true; s.caseLevel = 0.04; s.starterDecay = 20; s.startOpen = 1; s.coldTurns = 2;
+        s.spragStart = true; s.startLoud = 1.1; s.startHiss = 0.25; s.fadeCrank = true;
         // 1993-1999, carburettors. 92 x 68 mm, 90 degrees, one shared crankpin: firing gaps of 270 and 450 degrees.
         // Each cylinder has its own pipe and muffler, joined by a crossover under the engine.
         s.cyl = layout({0, 270}, {0, 1}, {0.55, 0.72});
@@ -2030,7 +2032,7 @@ static std::vector<EngineSpec> makeEngines() {
         s.runnerLen = 0.18; s.plenum = 0.8; s.ductLen = 0.18;
         s.inLevel = 0.45; s.mechLevel = 0.28;      // air-cooled fins and desmo rockers: a busy top end
         s.dryClutch = 0.4;
-        s.mass = 280; s.vmax = 225; s.gears = 6; s.spread = 2.9; s.shiftTime = 0.14;    // with rider; tops out near 200 km/h
+        s.mass = 280; s.vmax = 208; s.gears = 6; s.spread = 2.9; s.shiftTime = 0.14;    // with rider; tops out near 200 km/h
         s.block = {{950, 2100, 4100}};
         s.grip = 0.95; s.squeal = 0.7; s.pedalTime = 0.14;
     });
