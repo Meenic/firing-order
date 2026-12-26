@@ -404,6 +404,7 @@ private:
         double V = 0, P = PATM, T = 400, m = 0, mf = 0;   // volume, pressure, temp, mass, fresh mass
         double back = 0;                                   // burnt gas pushed back into the intake
         double Q = 0, xb = 0, burnStart = 0, burnDur = 50; // heat release
+        double premixed = 0, flash = 5;                    // diesel: share that burns at once, and over how many degrees
         bool   armed = true, burning = false, fires = true;
         double Ux = 0;                                     // last exhaust flow
         double trim = 1;                                   // each cylinder is a little different
@@ -782,7 +783,7 @@ private:
             double full = c.mf * 1.75e6;
             c.Q = full * std::min(1.0, thr) * (1 + spec.burnVar * rng.gauss()) * c.trim;
             if (rpm() > spec.redline * 0.97) c.Q *= clampd((spec.redline * 1.03 - rpm()) / (spec.redline * 0.06), 0, 1);
-            c.burnStart = -9 - 7 * n; c.burnDur = 62;
+            ignitionDelay(c, n, clampd(c.Q / std::max(full, 1e-9), 0.001, 1));
             c.burning = c.Q > 0; c.xb = 0;
             c.mf *= 1 - 0.9 * clampd(c.Q / std::max(full, 1e-9), 0, 1);      // oxygen used up
             return;
@@ -816,6 +817,20 @@ private:
         c.mf *= 0.02;                                                    // burnt: no longer fresh mixture
     }
 
+    // Diesel fuel needs a moment in the hot air before it lights, and what went in by then burns at once:
+    // the knock. The wait barely depends on how much fuel follows, so the knock grows less with the gas
+    // than the heat does. Hot, dense air under load shortens it. (A standard ignition delay formula.)
+    void ignitionDelay(Cylinder& c, double n, double load) {
+        const double inject = -13 - 17 * n, V = volume(inject + 3), squeeze = std::pow(c.V / V, GAM);
+        const double bar = c.P * squeeze / 1e5, T = c.T * squeeze * V / c.V, degPerMs = rpm() * 6e-3;
+        const double ms = clampd(3.45 * std::exp(2100 / T) * std::pow(bar, -1.02), 0.15, 2.5) * (1 + 0.10 * rng.gauss());
+        const double wait = std::min(ms * degPerMs, 30.0);
+        c.burnStart = inject + wait;
+        c.premixed = std::min(0.8, 0.22 * std::tanh(0.028 * wait / 0.22) / load);      // only so much finds air in time
+        c.flash = 0.35 * degPerMs + 1.5;
+        c.burnDur = 40 + 30 * load;
+    }
+
     double burnHeat(Cylinder& c, double ph) {                            // ph: -360..360 around TDC
         if (!c.burning || ph < c.burnStart) return 0;
         double u = (ph - c.burnStart) / c.burnDur, x;
@@ -823,9 +838,8 @@ private:
         else {
             x = 1 - std::exp(-6 * u * u * u);
             if (spec.diesel) {                                           // premixed "clack", then the slow burn
-                double p = clampd(u / 0.085, 0, 1);
-                double share = 0.34 - 0.20 * thr;
-                x = share * p * p * (3 - 2 * p) + (1 - share) * (1 - std::exp(-4.6 * u));
+                const double p = clampd((ph - c.burnStart) / c.flash, 0, 1);
+                x = c.premixed * p * p * (3 - 2 * p) + (1 - c.premixed) * (1 - std::exp(-4.6 * u * std::sqrt(u)));
             }
         }
         double dq = c.Q * std::max(0.0, x - c.xb);
