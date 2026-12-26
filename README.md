@@ -6,7 +6,7 @@ Engines you can drive from your terminal. Every sound is simulated live in C++, 
 
 **Demo** (starts muted, so turn the sound on):
 
-https://github.com/user-attachments/assets/4a88ed44-8601-4b6a-887e-7a305bb086c0
+https://github.com/user-attachments/assets/eb2bb415-10ad-444c-85fb-15b460aa483c
 
 ## Download
 
