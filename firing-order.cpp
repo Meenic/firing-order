@@ -344,9 +344,11 @@ public:
     void warmStart()           { ignition = true; catchT = cold = 0; omega = spec.idle * 2 * PI / 60; }
 
     // For another program that has its own car: speed, gas and spark cut stay as set until the next call.
-    void hold(double rpm, double gas, bool cut = false, bool on = true) {
+    // Glide: seconds to reach the new speed. The time between two calls or a bit more hides the steps between them.
+    void hold(double rpm, double gas, bool cut = false, bool on = true, double glide = 0) {
         holdRpm = true; ignition = on; limiting = cut;
-        omega = std::max(0.0, rpm) * 2 * PI / 60;
+        holdOmega = std::max(0.0, rpm) * 2 * PI / 60; glideT = glide;
+        if (glide <= 0) omega = holdOmega;
         gasTarget = pedal = clampd(gas, 0, 1);
     }
     void release()                  { holdRpm = false; }                 // back to finding its own speed
@@ -511,6 +513,7 @@ private:
     bool   settling = false;                      // from cranking until the revs are down or the gas is touched
     bool   limiting = false, overrun = false, cutSpark = false;
     bool   holdRpm = false;
+    double holdOmega = 0, glideT = 0;             // where hold() is heading, and the seconds left to get there
     // gearbox and clutch
     int    gear = 0, shiftFrom = 0, shiftTo = 0, queued = 0;
     bool   shifting = false, swapped = false, quick = false, locked = false, automatic = false, launchHold = false, stallMode = false;
@@ -1237,6 +1240,7 @@ private:
             stepCar(load * ratio(gear) * 0.94);
         }
         if (!holdRpm) omega = std::max(0.0, omega + (T - load) / spec.inertia * DT);
+        else if (glideT > 0) { omega += (holdOmega - omega) * std::min(1.0, DT / glideT); glideT -= DT; }
     }
 
     // The clutch is a friction plate in series with a springy driveline. It locks once both
@@ -1644,7 +1648,7 @@ static std::vector<double> even(int n, double cycle = 720) {
     return d;
 }
 
-static std::vector<EngineSpec> makeEngines() {
+[[maybe_unused]] static std::vector<EngineSpec> makeEngines() {
     std::vector<EngineSpec> list;
     auto add = [&](const std::string& name, const std::string& blurb, const std::function<void(EngineSpec&)>& f) {
         EngineSpec s; s.name = name; s.blurb = blurb; f(s); list.push_back(s);
@@ -2912,6 +2916,21 @@ static int runInteractive() {
 //  12. MAIN
 // =============================================================================
 
+// Holds an engine from outside with 60 updates a second, like a game does: the speed must follow without steps.
+static bool holdTest(const EngineSpec& s) {
+    Engine e(s, false); Studio st; e.warmStart();
+    const double from = 0.5 * s.redline, to = 0.8 * s.redline;
+    e.hold(from, 0.8);
+    std::vector<float> buf(40 * 2); double last = from, step = 0; bool finite = true;
+    for (int i = 0; i < 60 * 20; ++i) {                                      // one second, 20 looks at the speed per update
+        if (i % 20 == 0) e.hold(from + (to - from) * (i / 20 + 1) / 60, 0.8, false, true, 1.0 / 60);
+        st.render(e, buf.data(), 40);
+        step = std::max(step, std::fabs(e.rpm() - last)); last = e.rpm();
+        for (float x : buf) if (!std::isfinite(x)) finite = false;
+    }
+    return finite && std::fabs(last - to) < 0.001 * to && step < 1.5 * (to - from) / (60 * 20);
+}
+
 // Runs every engine through a start, an idle and full throttle, and checks the results.
 static int selfTest(const std::vector<EngineSpec>& specs) {
     int failed = 0;
@@ -2931,7 +2950,7 @@ static int selfTest(const std::vector<EngineSpec>& specs) {
         idle /= idleBlocks;
         const double rms = std::sqrt(power / (4.0 * perSecond * 512 * 2));
         const bool ok = finite && std::fabs(idle - s.idle) < 0.12 * s.idle && rms > 0.03
-                        && top > s.redline * (s.propeller ? 0.80 : 0.95) && top < s.redline * 1.05;
+                        && top > s.redline * (s.propeller ? 0.80 : 0.95) && top < s.redline * 1.05 && holdTest(s);
         if (!ok) ++failed;
         std::printf("%-4s %-22s idle %5.0f (target %5.0f)   top %6.0f (redline %6.0f)   loudness %.2f\n",
                     ok ? "ok" : "FAIL", s.name.c_str(), idle, s.idle, top, s.redline, rms);
