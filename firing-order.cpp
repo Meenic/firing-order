@@ -2908,7 +2908,7 @@ static std::string gMeter(double g, int width) {
     const int mid = width / 2, n = static_cast<int>(std::lround(clampd(g / 1.6, -1, 1) * mid));
     std::string s;
     for (int i = 0; i < width; ++i) {
-        s += i >= mid && i < mid + n ? "\x1b[48;5;78m" : (i < mid && i >= mid + n ? "\x1b[48;5;214m" : "\x1b[48;5;236m");
+        s += i >= mid && i < mid + n ? "\x1b[48;5;75m" : (i < mid && i >= mid + n ? "\x1b[48;5;214m" : "\x1b[48;5;236m");
         s += i == mid ? "\u258F" : " ";
     }
     return s + "\x1b[0m";
