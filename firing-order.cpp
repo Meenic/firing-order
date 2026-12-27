@@ -2929,6 +2929,7 @@ static int runInteractive() {
     std::unique_ptr<Engine> incoming, outgoing;
     int cmdShift = 0; bool cmdIgnition = false, cmdCold = false, cmdAuto = false;
     Telemetry shown; std::vector<float> recorded; bool recording = false;
+    struct GPeaks { double braking = 0, acceleration = 0; } peaks;
     std::atomic<double> thrCmd{0}, brakeCmd{0}, clutchCmd{0}, cpu{0};
     std::atomic<bool> autoOn{false}, autoGear{false}, traction{true}, tooFast{false}, stallOpt{false};
 
@@ -2953,7 +2954,8 @@ static int runInteractive() {
         else { running->setStall(stallOpt); running->setThrottle(thrCmd); running->setBrake(brakeCmd); running->setClutch(clutchCmd); running->setAutomatic(autoGear); }
         running->setTraction(traction);
 
-        if (next) {                                       // fade the old engine out, the new one in
+        const bool changingEngine = next != nullptr;
+        if (changingEngine) {                             // fade the old engine out, the new one in
             studio.render(*running, out, frames, 1, 0);
             driver.reset();
             std::swap(running, next);
@@ -2968,6 +2970,9 @@ static int runInteractive() {
         cpu = cpu * 0.95 + 0.05 * used / (frames / static_cast<double>(RATE));
         std::lock_guard<std::mutex> l(mx);
         shown = running->telemetry();
+        if (changingEngine) peaks = {};
+        peaks.braking = std::min(peaks.braking, shown.g);
+        peaks.acceleration = std::max(peaks.acceleration, shown.g);
         if (recording) recorded.insert(recorded.end(), out, out + frames * 2);
     };
 
@@ -3050,8 +3055,8 @@ static int runInteractive() {
         clutchCmd = std::max(con.clutch ? 1.0 : 0.0, pad.clutch());
         if (tooFast.exchange(false)) say("Too fast for that gear: it would over-rev the engine");
 
-        Telemetry t; std::vector<float> rec; std::unique_ptr<Engine> dead; bool isRec;
-        { std::lock_guard<std::mutex> l(mx); t = shown; rec.swap(recorded); dead = std::move(outgoing); isRec = recording; }
+        Telemetry t; GPeaks peak; std::vector<float> rec; std::unique_ptr<Engine> dead; bool isRec;
+        { std::lock_guard<std::mutex> l(mx); t = shown; peak = peaks; rec.swap(recorded); dead = std::move(outgoing); isRec = recording; }
         dead.reset();
         if (t.limiter) limitUntil = T + 0.2;                      // the limiter cuts in bursts
         if (wav.active() && !rec.empty()) wav.write(rec.data(), rec.size());
@@ -3082,8 +3087,11 @@ static int runInteractive() {
         std::snprintf(line, sizeof line, "  \x1b[1m%6.0f\x1b[0m rpm  ", t.rpm);
         put(line + bar(t.rpm / scale, 54, 1 / 1.08 - 0.03) +
             (T < limitUntil ? " \x1b[1;38;5;196mLIMIT\x1b[0m" : shiftNow ? " \x1b[1;38;5;78m\u25B2 SHIFT\x1b[0m" : ""));
-        std::snprintf(line, sizeof line, "  %+6.2f g    ", std::fabs(t.g) < 0.005 ? 0.0 : t.g);
-        put(line + gMeter(t.g, 54));
+        auto displayG = [](double g) { return std::fabs(g) < 0.005 ? 0.0 : g; };
+        std::snprintf(line, sizeof line, "  %+6.2f g    ", displayG(t.g));
+        const std::string meter = line + gMeter(t.g, 46);
+        std::snprintf(line, sizeof line, "  peak %5.2f %+.2f", displayG(peak.braking), peak.acceleration);
+        put(meter + line);
         put("  gas   " + bar(t.throttle, 26) + "   brake " + bar(t.brake, 12) + "   clutch " + bar(1 - t.clutch, 8));
         std::string g = s.propeller ? "prop" : (t.gear == 0 ? "N" : std::to_string(t.gear));
         auto whole = [](double v) { return std::round(v) + 0.0; };   // never "-0"
