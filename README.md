@@ -95,8 +95,8 @@ So the V8 burble comes from its firing order, and the boxer rumble from headers 
 ## Write sound files
 
 ```sh
-./firing-order --render 6 v10.wav 30        # 30 seconds of engine 6
-./firing-order --render 6 cabin.wav 30 2    # the same from the cabin (0 outside, 1 engine bay)
+./firing-order --render 3 v10.wav 30        # 30 seconds of engine 3
+./firing-order --render 3 cabin.wav 30 2    # the same from the cabin (0 outside, 1 engine bay)
 ./firing-order --render-all sounds 30       # every engine
 ```
 

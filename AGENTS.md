@@ -54,7 +54,8 @@ When the dashboard or keys change, run it live and check that it still fits in
 
 ## Adding an engine
 
-- Add it at the end of `makeEngines()`, so the other engines keep their numbers.
+- Add it at the end of `makeEngines()`. The owner sorts the list before a release:
+  favourites on page 1, then cars, bikes and the rest. This changes engine numbers.
 - Nothing else needs a change: the README only names a few examples.
 
 ## Other people's pull requests

@@ -18,6 +18,7 @@ What comes next, in order. This is a hobby project, so there are no dates.
 - [x] Engine names in the file names of recordings
 - [x] An Aventador SVJ V12
 - [x] A Nissan 350Z
+- [x] Engines sorted, with the favourites on page 1
 - [ ] A refreshed README, with a new screenshot and demo
 
 ## v2.0: play it in a browser
