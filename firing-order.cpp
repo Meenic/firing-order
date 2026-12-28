@@ -261,6 +261,7 @@ struct EngineSpec {
     double walls = 1.0;                          // heat lost to the cylinder walls
     double friction = 1.0;
     double burnVar = 0.03;                       // how much each combustion differs
+    double topVar = 1;                           // share of the random strength and timing left at high revs
     double burnDur = 52;
     bool   flap = false;                         // the sound comes from a loose flap, see flapSound()
 
@@ -278,6 +279,7 @@ struct EngineSpec {
 
     double runnerLen = 0.32, plenum = 3.0;       // metres, litres
     double ductLen = 0.45;
+    double runnerLoss = 0;                       // speed pressure lost by air leaving a runner, 1 = all of it
 
     Blown  blown = Blown::None;
     double boostBar = 0, spool = 1.0, whistle = 1.0;
@@ -959,7 +961,8 @@ private:
         // Exhaust gas left in the cylinder slows and sometimes kills the burn -> lumpy idle.
         double dil = clampd((residual - 0.16) / 0.40, 0, 1);
         // Combustion is steadier at full load than at idle, but no two burns are alike.
-        const double steady = 1 - 0.65 * clampd(pPlenum / PATM, 0, 1), luck = clampd(rng.gauss(), -2.5, 2.5), least = plain ? 0 : 1 - loose;
+        const double steady = 1 - 0.65 * clampd(pPlenum / PATM, 0, 1), luck = clampd(rng.gauss(), -2.5, 2.5);
+        const double least = plain ? 0 : (1 - loose) * (1 - (1 - spec.topVar) * smooth01((n - 0.15) / 0.35));      // full at idle
         const double vary = spec.kind == Kind::Rotary ? 0 : 0.14 * least;              // more would stall the Rotary
         eff = 1 - 0.45 * dil + (std::max(vary, spec.burnVar * steady * 1.4) + 0.16 * dil + 0.10 * cold) * luck;
         bool cough = false;                                              // a cold misfire, too weak to pop
@@ -1132,7 +1135,12 @@ private:
         }
         const double plen = pPlenum - PATM;
         const double inF = c.runner.outB + c.runner.Z * Up;
-        const double inB = plen - c.runner.outF;
+        double inB = plen - c.runner.outF;
+        const double push = c.runner.outF - inB;
+        if (spec.runnerLoss > 0 && push > 0) {                            // stops the runners from ringing on
+            const double Z = c.runner.Z, k = 0.595 * spec.runnerLoss / (c.runner.S * c.runner.S);     // half the air density
+            inB = c.runner.outF - Z * (std::sqrt(Z * Z + 4 * k * push) - Z) / (2 * k);
+        }
         runnerFlow += (c.runner.outF - inB) * c.runner.Y;
         c.runner.send(inF, inB);
     }
@@ -2083,10 +2091,10 @@ static std::vector<double> even(int n, double cycle = 720) {
         // Fires every 240 degrees: 1.5 pulses per turn, between a twin's thump and a four's scream.
         s.cyl = layout(even(3), {0}, {0.360, 0.350, 0.365});
         s.litres = 0.765; s.boreStroke = 1.46; s.compression = 13.2; s.rodRatio = 1.9; s.idle = 1250; s.redline = 12600; s.inertia = 0.021;
-        s.breath = 1.25; s.evo = 120; s.evc = 382; s.ivo = 338; s.ivc = 602; s.friction = 1.3; s.burnVar = 0.04;
+        s.breath = 1.25; s.evo = 120; s.evc = 382; s.ivo = 338; s.ivc = 602; s.friction = 1.3; s.burnVar = 0.04; s.topVar = 0.5;
         s.headerDia = 0.038;
         s.exhaust = {{0.42, 0.050, 12000, 0.98}, {0.40, 0.105, 8000, 0.955}, {0.11, 0.050, 12000, 0.99}};
-        s.steep = 1.2; s.airHz = 8200; s.idleHiss = 0.55; s.deep = 0.1; s.crackle = 0.5; s.runnerLen = 0.17; s.plenum = 1.8; s.ductLen = 0.3;
+        s.steep = 1.2; s.airHz = 8200; s.idleHiss = 0.55; s.deep = 0.1; s.crackle = 0.5; s.runnerLen = 0.20; s.runnerLoss = 1; s.plenum = 1.8; s.ductLen = 0.3;
         s.inLevel = 0.50; s.mechLevel = 0.18; s.chatter = 0.015; s.gearWhine = 0.15;
         s.mass = 265; s.vmax = 250; s.gears = 6; s.spread = 2.7; s.shiftTime = 0.06;
         s.block = {{1150, 2400, 4400}};
@@ -2199,7 +2207,7 @@ static std::vector<double> even(int n, double cycle = 720) {
         // Each cylinder has its own pipe and muffler, joined by a crossover under the engine.
         s.cyl = layout({0, 270}, {0, 1}, {0.55, 0.72});
         s.litres = 0.904; s.boreStroke = 1.353; s.compression = 9.2; s.idle = 1200; s.redline = 9000; s.inertia = 0.055;
-        s.breath = 1.8; s.friction = 0.6; s.evo = 122; s.evc = 380; s.ivo = 340; s.ivc = 592; s.burnVar = 0.07; s.burnDur = 60;
+        s.breath = 1.8; s.friction = 0.6; s.evo = 122; s.evc = 380; s.ivo = 340; s.ivc = 592; s.burnVar = 0.07; s.topVar = 0.5; s.burnDur = 60;
         s.headerDia = 0.0375;
         s.exhaust = {{0.55, 0.0375, 11000, 0.98}, {0.42, 0.095, 6500, 0.95}, {0.08, 0.042, 12000, 0.99}};
         s.crossAfter = 0; s.crossMix = 0.40; s.steep = 1.25; s.exNoise = 1.2; s.crackle = 0.40;
@@ -2218,7 +2226,7 @@ static std::vector<double> even(int n, double cycle = 720) {
         s.cyl = layout({0, 285}, {0, 0}, {0.42, 0.50});
         s.litres = 0.799; s.boreStroke = 1.34; s.compression = 12.7; s.rodRatio = 1.9;
         s.idle = 1400; s.redline = 10000; s.inertia = 0.045;
-        s.breath = 1.2; s.evo = 118; s.evc = 386; s.ivo = 334; s.ivc = 606; s.friction = 1.3; s.burnVar = 0.035;
+        s.breath = 1.2; s.evo = 118; s.evc = 386; s.ivo = 334; s.ivc = 606; s.friction = 1.3; s.burnVar = 0.035; s.topVar = 0.5;
         s.headerDia = 0.041;
         s.exhaust = {{0.48, 0.046, 11500, 0.985}, {0.36, 0.088, 5000, 0.93}, {0.14, 0.050, 10500, 0.97}};
         s.steep = 1.18; s.exNoise = 0.92; s.crackle = 0.22; s.catalyst = 0.25;
