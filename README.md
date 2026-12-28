@@ -62,7 +62,7 @@ Checks idle speed, peak rpm and loudness for every engine.
 
 |               | Keys                                                                                                                             |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| **Pedals**    | `W` or `↑` gas, `S` or `↓` brake, `V` clutch, `Space` blips the throttle, `0`-`9` hold it at a set position, from closed to full |
+| **Pedals**    | `W` or `↑` gas, `S` or `↓` brake, `V` clutch, `Space` blips, gas in gear, `0`-`9` hold it at a set position, from closed to full |
 | **Gears**     | `X` up, `Z` down, `G` automatic gearbox, `B` launch control                                                                      |
 | **Engine**    | `←` `→` change engine, `E` ignition, `K` cold start                                                                              |
 | **Sound**     | `C` moves the microphone (outside, engine bay, cabin), `+` `-` volume, `R` records to a WAV file                                 |
