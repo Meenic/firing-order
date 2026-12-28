@@ -2243,6 +2243,35 @@ static std::vector<double> even(int n, double cycle = 720) {
         s.grip = 1.1; s.pedalTime = 0.13;
     });
 
+    add("Aventador SVJ V12", "6.5 L, Gintani-style exhaust, 8700 rpm", [](EngineSpec& s) {
+        s.reductionStart = true; s.startOpen = 1; s.startFast = 350; s.startFlare = 1.4;
+        s.startBypass = 0.55; s.startLoud = 1.7;
+        s.cyl = layout(even(12), {0, 1}, {0.40});
+        s.litres = 6.498; s.boreStroke = 95.0 / 76.4; s.compression = 11.8;
+        s.idle = 900; s.redline = 8700; s.inertia = 0.18;
+        s.breath = 1.5; s.ivo = 352; s.friction = 0.72; s.burnDur = 56;
+        s.headerDia = 0.045;
+        s.exhaust = {{0.66, 0.070, 14000, 0.99}, {0.24, 0.076, 14000, 0.99}};
+        s.crossAfter = 0; s.crossMix = 0.45; s.steep = 1.3; s.topRasp = 0.45;
+        s.deep = 1.3; s.bare = 0.65; s.crackle = 0.72;
+        s.runnerLen = 0.25; s.plenum = 6; s.inLevel = 0.38;
+        s.mass = 1525; s.vmax = 362; s.gears = 7; s.spread = 4.63; s.shiftTime = 0.08;
+        s.grip = 1.15; s.pedalTime = 0.10;
+    });
+
+    add("Nissan 350Z", "3.5 L VQ35HR V6, dual exhaust, pops on lift-off", [](EngineSpec& s) {
+        s.reductionStart = true; s.startOpen = 1; s.startFlare = 0.9; s.caseLevel = 0.25;
+        s.cyl = layout(even(6), {0, 1}, {0.55});
+        s.litres = 3.498; s.boreStroke = 95.5 / 81.4; s.compression = 10.6;
+        s.idle = 750; s.redline = 7500; s.inertia = 0.38;
+        s.breath = 1.15; s.evo = 122; s.evc = 380; s.ivo = 342; s.ivc = 598;
+        s.headerDia = 0.044;
+        s.exhaust = {{1.10, 0.064, 12000, 0.98}, {1.12, 0.076, 11000, 0.98}, {0.23, 0.110, 9500, 0.97}};
+        s.crossAfter = 0; s.crossMix = 0.47; s.steep = 1.24; s.deep = 0.75; s.crackle = 1;
+        s.runnerLen = 0.26; s.inLevel = 0.38;
+        s.mass = 1520; s.vmax = 250; s.shiftTime = 0.20; s.grip = 0.8;
+    });
+
     return list;
 }
 

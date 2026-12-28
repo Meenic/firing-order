@@ -16,8 +16,8 @@ What comes next, in order. This is a hobby project, so there are no dates.
 - [x] Braking time and distance from 100 km/h
 - [x] Speed in km/h or mph
 - [x] Engine names in the file names of recordings
-- [ ] An Aventador SVJ V12
-- [ ] A Nissan 350Z
+- [x] An Aventador SVJ V12
+- [x] A Nissan 350Z
 - [ ] A refreshed README, with a new screenshot and demo
 
 ## v2.0: play it in a browser
