@@ -272,6 +272,7 @@ struct EngineSpec {
     double steep = 1.0, topRasp = 1;             // exhaust rasp, share of it left near the redline
     double exNoise = 1.0, idleHiss = 1.0;        // turbulence hiss
     double intakeHiss = 1.0, turboHiss = 1.0;    // the same at the air inlet and in the compressor
+    double idleEdge = 0;                         // extra upper harmonics at idle
     double airHz = 11000;                        // distance to the listener dulls the exhaust
     double deep = 1;                             // lowest notes at the tailpipe, less from a small one
     double puffs = 1;                            // at low load the hiss comes in puffs, 0 = steady
@@ -296,6 +297,7 @@ struct EngineSpec {
 
     double mass = 1400, vmax = 260;              // vehicle
     int    gears = 6;
+    std::vector<double> ratios;                  // optional individual gear ratios, first to top
     double spread = 4.2, shiftTime = 0.22;       // first-to-top ratio spread; under 0.1 s = quick-shift
     double grip = 0.9;                           // tyre grip through the driven wheels, in g
     double squeal = 1.0;                         // tyre noise (0 on dirt)
@@ -519,7 +521,7 @@ private:
     struct Bank {
         std::vector<Pipe> pipes;
         std::vector<int>  heads;
-        OnePole tip, n1, n2, air, skipHp, dull; Biquad skip;
+        OnePole tip, edge, n1, n2, air, skipHp, dull; Biquad skip;
         double flow = 0, fuel = 0, popEnv = 0, popTail = 0, popAmp = 0, popRise = 0, popTau = 0.002, panL = 0.7, panR = 0.7;
         double pj = 0, fIn = 0;
         Pulse pulse;
@@ -660,7 +662,7 @@ private:
                                      cEx * 0.95, rhoEx, p.lossHz, p.gain, spec.steep);
             }
             const double rTip = spec.exhaust.back().dia / 2;
-            bk.tip.set(clampd(0.18 * cEx / rTip, 800, 9000)); bk.skipHp.set(750); bk.skip.bandpass(750, 1.5, SR);
+            bk.tip.set(clampd(0.18 * cEx / rTip, 800, 9000)); bk.edge.set(1400); bk.skipHp.set(750); bk.skip.bandpass(750, 1.5, SR);
             bk.n2.set(260); bk.air.set(spec.airHz);
             const double pan = nb == 1 ? 0 : (2.0 * b / (nb - 1) - 1) * 0.55;
             bk.panL = std::cos((pan + 1) * PI / 4); bk.panR = std::sin((pan + 1) * PI / 4);
@@ -1316,6 +1318,10 @@ private:
                     Pipe& p = b.pipes[k];
                     const double low = b.tip.lp(p.outF), back = -low * 0.88;
                     double rad = (p.outF - low) * burble + (0.12 - held) * spec.deep * low;
+                    if (spec.idleEdge > 0) {
+                        const double idle = ease * (1 - smooth01((rpm() / spec.idle - 1.2) / 1.8));
+                        rad += spec.idleEdge * idle * (0.22 * rad + b.edge.hp(rad));
+                    }
                     const double inside = muteExtras || plain ? 0 : ease * (1 - loose);
                     const double nz = noiseOnly ? banks[i].tipDelta : tipNoise(b, p, back, bright, load, inside);
                     rad += nz * (1 - inside); b.fIn += nz * inside / burble;      // hiss from inside the tailpipe takes on its sound
@@ -1375,6 +1381,7 @@ private:
     // ---- crankshaft, clutch, gearbox, car -----------------------------------------------
     double ratio(int g) const {
         if (g <= 0) return 0;
+        if (static_cast<size_t>(g) <= spec.ratios.size()) return gTop * spec.ratios[g - 1] / spec.ratios.back();
         if (spec.gears == 1) return gTop;
         double u = static_cast<double>(spec.gears - g) / (spec.gears - 1);
         return gTop * std::pow(spec.spread, std::pow(u, 1.12));
@@ -2278,6 +2285,44 @@ static std::vector<double> even(int n, double cycle = 720) {
         s.crossAfter = 0; s.crossMix = 0.47; s.steep = 1.24; s.deep = 0.75; s.crackle = 1;
         s.runnerLen = 0.26; s.inLevel = 0.38;
         s.mass = 1520; s.vmax = 250; s.shiftTime = 0.20; s.grip = 0.8;
+    });
+
+    add("Aprilia RSV4", "999 cc, 65 degree V4, 14,200 rpm", [](EngineSpec& s) {
+        s.reductionStart = true; s.caseLevel = 0.10; s.starterDecay = 20; s.startOpen = 1;
+        s.spragStart = true; s.startLoud = 1.1; s.startHiss = 0.25; s.fadeCrank = true;
+        // 2017 RR/RF, 1-3-2-4: rear pair, then front pair.
+        s.cyl = layout({0, 180, 425, 605}, {0, 0, 1, 1}, {0.32, 0.37, 0.53, 0.46});
+        s.litres = 0.999; s.boreStroke = 78 / 52.26; s.compression = 13.5; s.rodRatio = 2;
+        s.idle = 1500; s.redline = 14200; s.inertia = 0.024;
+        s.breath = 1.35; s.evo = 116; s.evc = 388; s.ivo = 332; s.ivc = 608; s.friction = 1.3; s.burnVar = 0.105; s.topVar = 0.72;
+        s.headerDia = 0.038;
+        s.exhaust = {{0.42, 0.052, 13000, 0.98}, {0.48, 0.107, 6900, 0.955}, {0.105, 0.054, 13000, 0.99}};
+        s.crossAfter = 0; s.crossMix = 0.62; s.steep = 1.0; s.topRasp = 0.08; s.airHz = 8800; s.idleEdge = 4.3; s.deep = 0.24;
+        s.exNoise = 0.22; s.idleHiss = 0.08; s.intakeHiss = 0.15; s.crackle = 0.14; s.catalyst = 0.7; s.brakeCrackle = 0;
+        s.runnerLen = 0.14; s.plenum = 2.4; s.ductLen = 0.28; s.inLevel = 0.32; s.mechLevel = 0.14;
+        s.block = {{1100, 2600, 4600}};
+        s.ratios = {39.0 / 15, 33.0 / 16, 34.0 / 20, 31.0 / 21, 31.0 / 23, 34.0 / 27};
+        s.vmax = s.redline * 0.06 * PI * 0.6518 / (73.0 / 44 * s.ratios.back() * 41.0 / 16);    // 200/55 ZR17
+        s.mass = 279; s.shiftTime = 0.055; s.grip = 1; s.squeal = 0.7; s.pedalTime = 0.13;
+    });
+
+    add("Yamaha R1", "998 cc crossplane four, 13,750 rpm", [](EngineSpec& s) {
+        s.reductionStart = true; s.caseLevel = 0.10; s.starterDecay = 20; s.startOpen = 1;
+        s.spragStart = true; s.startLoud = 1.1; s.startHiss = 0.25; s.fadeCrank = true;
+        // 2009 YZF-R1, 1-3-2-4: 270, 180, 90, 180 degrees.
+        s.cyl = layout({0, 270, 450, 540}, {0}, {0.51, 0.42, 0.46, 0.54});
+        s.litres = 0.998; s.boreStroke = 78 / 52.2; s.compression = 12.7; s.rodRatio = 2;
+        s.idle = 1200; s.redline = 13750; s.inertia = 0.031;
+        s.breath = 1.3; s.evo = 120; s.evc = 382; s.ivo = 338; s.ivc = 602; s.friction = 1.25; s.burnVar = 0.125; s.topVar = 0.72;
+        s.headerDia = 0.037;
+        s.exhaust = {{0.55, 0.051, 11000, 0.98}, {0.38, 0.106, 4600, 0.955}, {0.16, 0.052, 7700, 0.98}};
+        s.steep = 1.1; s.topRasp = 0.10; s.airHz = 7200; s.idleEdge = 4.1; s.deep = 0.14;
+        s.exNoise = 0.22; s.idleHiss = 0.08; s.intakeHiss = 0.15; s.crackle = 0.08; s.catalyst = 0.8; s.brakeCrackle = 0;
+        s.runnerLen = 0.17; s.plenum = 2.8; s.ductLen = 0.36; s.inLevel = 0.25; s.mechLevel = 0.13;
+        s.block = {{950, 2200, 3900}};
+        s.ratios = {38.0 / 15, 33.0 / 16, 37.0 / 21, 35.0 / 23, 30.0 / 22, 33.0 / 26};
+        s.vmax = s.redline * 0.06 * PI * 0.6408 / (65.0 / 43 * s.ratios.back() * 47.0 / 17);    // 190/55 ZR17
+        s.mass = 281; s.shiftTime = 0.12; s.grip = 1; s.squeal = 0.7; s.pedalTime = 0.13;
     });
 
     return list;
