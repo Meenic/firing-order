@@ -261,7 +261,7 @@ struct EngineSpec {
     double walls = 1.0;                          // heat lost to the cylinder walls
     double friction = 1.0;
     double burnVar = 0.03;                       // how much each combustion differs
-    double topVar = 1;                           // share of the random strength and timing left at high revs
+    double topVar = 1;                           // random strength and timing at high revs, 1 = same as at idle
     double burnDur = 52;
     bool   flap = false;                         // the sound comes from a loose flap, see flapSound()
 
@@ -298,7 +298,6 @@ struct EngineSpec {
 
     double mass = 1400, vmax = 260;              // vehicle
     int    gears = 6;
-    std::vector<double> ratios;                  // optional individual gear ratios, first to top
     double spread = 4.2, shiftTime = 0.22;       // first-to-top ratio spread; under 0.1 s = quick-shift
     double grip = 0.9;                           // tyre grip through the driven wheels, in g
     double squeal = 1.0;                         // tyre noise (0 on dirt)
@@ -1388,7 +1387,6 @@ private:
     // ---- crankshaft, clutch, gearbox, car -----------------------------------------------
     double ratio(int g) const {
         if (g <= 0) return 0;
-        if (static_cast<size_t>(g) <= spec.ratios.size()) return gTop * spec.ratios[g - 1] / spec.ratios.back();
         if (spec.gears == 1) return gTop;
         double u = static_cast<double>(spec.gears - g) / (spec.gears - 1);
         return gTop * std::pow(spec.spread, std::pow(u, 1.12));
@@ -2303,16 +2301,14 @@ static std::vector<double> even(int n, double cycle = 720) {
         s.cyl = layout({0, 180, 425, 605}, {0, 0, 1, 1}, {0.32, 0.37, 0.53, 0.46});
         s.litres = 0.999; s.boreStroke = 78 / 52.26; s.compression = 13.5; s.rodRatio = 2;
         s.idle = 1500; s.redline = 14200; s.inertia = 0.024;
-        s.breath = 1.35; s.evo = 116; s.evc = 388; s.ivo = 332; s.ivc = 608; s.friction = 1.3; s.burnVar = 0.105; s.topVar = 0.72;
+        s.breath = 1.35; s.evo = 116; s.evc = 388; s.ivo = 332; s.ivc = 608; s.friction = 1.3; s.burnVar = 0.105; s.topVar = 1.3;
         s.headerDia = 0.038;
         s.exhaust = {{0.42, 0.052, 13000, 0.98}, {0.48, 0.107, 6900, 0.955}, {0.105, 0.054, 13000, 0.99}};
         s.crossAfter = 0; s.crossMix = 0.62; s.steep = 1.0; s.topRasp = 0.08; s.airHz = 8800; s.idleEdge = 4.3; s.deep = 0.24;
-        s.exNoise = 0.22; s.idleHiss = 0.08; s.intakeHiss = 0.15; s.crackle = 0.14; s.catalyst = 0.7; s.brakeCrackle = 0;
+        s.exNoise = 0.6; s.idleHiss = 0.03; s.intakeHiss = 0.5; s.crackle = 0.14; s.catalyst = 0.7; s.brakeCrackle = 0;
         s.runnerLen = 0.14; s.plenum = 2.4; s.ductLen = 0.28; s.inLevel = 0.32; s.mechLevel = 0.14;
         s.block = {{1100, 2600, 4600}};
-        s.ratios = {39.0 / 15, 33.0 / 16, 34.0 / 20, 31.0 / 21, 31.0 / 23, 34.0 / 27};
-        s.vmax = s.redline * 0.06 * PI * 0.6518 / (73.0 / 44 * s.ratios.back() * 41.0 / 16);    // 200/55 ZR17
-        s.mass = 279; s.shiftTime = 0.055; s.grip = 1; s.squeal = 0.7; s.pedalTime = 0.13;
+        s.mass = 279; s.vmax = 326; s.spread = 2.6; s.shiftTime = 0.055; s.grip = 1; s.squeal = 0.7; s.pedalTime = 0.13;
     });
 
     add("Yamaha R1", "998 cc crossplane four, 13,750 rpm", [](EngineSpec& s) {
@@ -2322,16 +2318,14 @@ static std::vector<double> even(int n, double cycle = 720) {
         s.cyl = layout({0, 270, 450, 540}, {0}, {0.51, 0.42, 0.46, 0.54});
         s.litres = 0.998; s.boreStroke = 78 / 52.2; s.compression = 12.7; s.rodRatio = 2;
         s.idle = 1200; s.redline = 13750; s.inertia = 0.031;
-        s.breath = 1.3; s.evo = 120; s.evc = 382; s.ivo = 338; s.ivc = 602; s.friction = 1.25; s.burnVar = 0.125; s.topVar = 0.72;
+        s.breath = 1.3; s.evo = 120; s.evc = 382; s.ivo = 338; s.ivc = 602; s.friction = 1.25; s.burnVar = 0.125; s.topVar = 1.3;
         s.headerDia = 0.037;
         s.exhaust = {{0.55, 0.051, 11000, 0.98}, {0.38, 0.106, 4600, 0.955}, {0.16, 0.052, 7700, 0.98}};
         s.steep = 1.1; s.topRasp = 0.10; s.airHz = 7200; s.idleEdge = 4.1; s.deep = 0.14;
-        s.exNoise = 0.22; s.idleHiss = 0.08; s.intakeHiss = 0.15; s.crackle = 0.08; s.catalyst = 0.8; s.brakeCrackle = 0;
+        s.exNoise = 0.6; s.idleHiss = 0.03; s.intakeHiss = 0.5; s.crackle = 0.08; s.catalyst = 0.8; s.brakeCrackle = 0;
         s.runnerLen = 0.17; s.plenum = 2.8; s.ductLen = 0.36; s.inLevel = 0.25; s.mechLevel = 0.13;
         s.block = {{950, 2200, 3900}};
-        s.ratios = {38.0 / 15, 33.0 / 16, 37.0 / 21, 35.0 / 23, 30.0 / 22, 33.0 / 26};
-        s.vmax = s.redline * 0.06 * PI * 0.6408 / (65.0 / 43 * s.ratios.back() * 47.0 / 17);    // 190/55 ZR17
-        s.mass = 281; s.shiftTime = 0.12; s.grip = 1; s.squeal = 0.7; s.pedalTime = 0.13;
+        s.mass = 281; s.vmax = 313; s.spread = 2.6; s.shiftTime = 0.12; s.grip = 1; s.squeal = 0.7; s.pedalTime = 0.13;
     });
 
     return list;
