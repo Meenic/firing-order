@@ -13,8 +13,8 @@ Read [README.md](README.md) for what it does and how to build it, and
   code goes in the section it belongs to.
 - No third-party libraries and no audio samples. That is the point of the project.
 - It has to build and run on Windows, Linux and macOS.
-- The dashboard fits in 80 x 24 and has room for 30 engines. A 31st needs pages.
-  Engine names fit up to 20 characters.
+- The dashboard fits in 80 x 24 and shows 15 engines per page. Engine names fit up to
+  20 characters.
 - Comments are short: the fact, not the story.
 
 ## How we work

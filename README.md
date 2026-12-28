@@ -25,20 +25,30 @@ Get your system's file from the [latest release](https://github.com/Meenic/firin
 | | Keys |
 |---|---|
 | **Pedals** | `W` or `↑` gas, `S` or `↓` brake, `V` clutch, `Space` blips the throttle, `0`-`9` hold it at a set position, from closed to full |
-| **Gears** | `X` up, `Z` down, `G` automatic gearbox |
+| **Gears** | `X` up, `Z` down, `G` automatic gearbox, `B` launch control |
 | **Engine** | `←` `→` change engine, `E` ignition, `K` cold start |
 | **Sound** | `C` moves the microphone (outside, engine bay, cabin), `+` `-` volume, `R` records to a WAV file |
+| **Dashboard** | `U` switches between km/h and mph, `Backspace` clears the peaks and times |
 | **Other** | `A` drives itself, `T` traction control, `L` stalling, `Q` quit |
 
-**Launch control:** in first gear, hold the brake and the gas together, then let go of the brake. It works on everything with a gearbox.
+**Launch control:** stop, then press `B`. It picks first gear and holds the brake and the gas. Press `B` again to let go of the brake: the gas stays full until you press `W`, `S` or `0`-`9`. Hold `S` to call it off. You can also hold both pedals yourself in first gear, then let go of the brake. It works on everything with a gearbox.
 
 **Stalling** is off by default. Press `L` to turn it on: in a manual gearbox, releasing the clutch at idle with no gas then stalls the engine. Hold the clutch or shift to neutral, and press `E` to restart. Auto-drive and the automatic gearbox keep slipping the clutch so they do not stall.
 
 **The g-meter** fills to the right when the car speeds up and to the left when it brakes.
 The two numbers after `peak` show the hardest braking and strongest acceleration in g.
-They hold until you change engines or restart the program.
+They hold until you change engines, press `Backspace` or restart the program.
 
-**On Linux and macOS**, use a terminal that reports key releases, such as kitty, Ghostty or foot. WezTerm can too, once you set [`config.enable_kitty_keyboard = true`](https://wezterm.org/config/lua/config/enable_kitty_keyboard.html). Others work, but the pedals are less precise and you can't hold two at once, so there is no launch control.
+**The timers** run by themselves and count simulated time:
+
+- **0-100 km/h** starts when the car moves off. Slowing down by more than 5 km/h cancels it.
+- **100-0 km/h** starts when you brake down through 100, and also shows the distance. Letting go of the brake cancels it.
+
+In mph they measure 0-60 and 60-0, with the distance in feet.
+
+**Recordings** go into the current folder, named after the engine: `Muscle_V8_recording_1.wav`.
+
+**On Linux and macOS**, use a terminal that reports key releases, such as kitty, Ghostty or foot. WezTerm can too, once you set [`config.enable_kitty_keyboard = true`](https://wezterm.org/config/lua/config/enable_kitty_keyboard.html). Others work, but the pedals are less precise and you can't hold two at once, so use `B` for launch control.
 
 ### Controller (Windows)
 

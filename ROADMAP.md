@@ -7,6 +7,18 @@ What comes next, in order. This is a hobby project, so there are no dates.
 - [x] A 3.6 L flat-plane V8 in the style of the Ferrari 360 Challenge
 - [x] Peak reading on the g-meter
 - [x] A different colour for acceleration, so the g-meter stands out from the bars around it
+- [x] Stereo wind that follows road speed
+- [x] More natural intake and exhaust airflow
+- [x] A compact dashboard with 15 engines per page
+- [x] A key that clears the g-meter peaks
+- [x] One key for launch control, so it works in every terminal
+- [x] A 0-100 km/h timer
+- [x] Braking time and distance from 100 km/h
+- [x] Speed in km/h or mph
+- [x] Engine names in the file names of recordings
+- [ ] An Aventador SVJ V12
+- [ ] A Nissan 350Z
+- [ ] A refreshed README, with a new screenshot and demo
 
 ## v2.0: play it in a browser
 
@@ -17,8 +29,11 @@ What comes next, in order. This is a hobby project, so there are no dates.
 ## Later
 
 - GPS mode: the engine follows the speed of a real car. Needs the browser version.
-- One key that holds both pedals, so launch control works in every terminal.
 - Engines loaded from a file, so adding one needs no compiler.
+- Quarter-mile timing.
+- A dyno mode.
+- Picking an engine by its number.
+- A warm-up indicator.
 
 ## Not planned
 

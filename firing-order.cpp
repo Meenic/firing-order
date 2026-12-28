@@ -74,6 +74,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -2492,6 +2493,12 @@ private:
     }
 };
 
+// An engine's name as a file name: only letters, digits, dots and dashes.
+[[maybe_unused]] static std::string fileName(std::string name) {
+    for (char& c : name) if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '-') c = '_';
+    return name;
+}
+
 [[maybe_unused]] static bool renderFile(const EngineSpec& spec, const std::string& path, double seconds, int mic = 0, bool log = false) {
     Engine e(spec); Studio st; AutoDriver d; WavWriter w;
     st.mic = mic; st.volume = 0.9;
@@ -2751,7 +2758,7 @@ private:
     }
 private:
     using Clock = std::chrono::steady_clock;
-    Clock::time_point gasUntil{}, brakeUntil{}, clutchUntil{};
+    Clock::time_point gasUntil{}, brakeUntil{}, clutchUntil{}, launchUntil{};
     std::string in; bool repeating = false;
 
     void sequence(const std::string& p, char end, Clock::time_point now, std::vector<int>& keys) {
@@ -2778,6 +2785,11 @@ private:
         else if (k == 's') pedalKey(braking, brakeUntil);
         else if (k == 'v') { pedalKey(clutch, clutchUntil); return; }
         else if (event == 2 && k != '+' && k != '=' && k != '-') return;             // one press is one action
+        else if (k == 'b' && !realKeys) {                                            // a held key looks like many presses here
+            const bool repeat = now < launchUntil;
+            launchUntil = now + std::chrono::milliseconds(repeat ? 200 : 700);
+            if (repeat) return;
+        }
         if (event != 3) keys.push_back(k);
     }
     termios old{};
@@ -2903,6 +2915,16 @@ static std::string bar(double x, int width, double redFrom = 2) {
     return s + "\x1b[0m";
 }
 
+// Grey text, with the parts between * in bold.
+static std::string styled(const char* text) {
+    std::string s = "\x1b[38;5;245m"; bool bold = false;
+    for (; *text; ++text) {
+        if (*text == '*') { bold = !bold; s += bold ? "\x1b[0;1m" : "\x1b[0;38;5;245m"; }
+        else s += *text;
+    }
+    return s + "\x1b[0m";
+}
+
 // Fills from the middle: right when speeding up, left when braking. Full scale is 1.6 g.
 static std::string gMeter(double g, int width) {
     const int mid = width / 2, n = static_cast<int>(std::lround(clampd(g / 1.6, -1, 1) * mid));
@@ -2920,6 +2942,43 @@ static std::string gMeter(double g, int width) {
 
 static std::atomic<bool> g_quit{false};
 
+// Times a standing start up to a speed, and braking from it to a stop, in simulated seconds. Below 0 = none.
+struct RunTimer {
+    double target;                                       // km/h
+    double start = -1, stop = -1, metres = -1;           // last results
+    double starting = -1, stopping = -1, travelled = 0;  // the run going on now
+    double top = 0, was = 0;
+    void update(double kmh, double brake, double dt) {
+        const double still = 0.5;                        // brakes let go near 0, so it never quite gets there
+        if (kmh < still) starting = top = 0;
+        else if (starting >= 0) {
+            top = std::max(top, kmh);
+            if (kmh < top - 5) starting = -1;            // slowed down, so not a run
+            else if (kmh >= target) { start = starting + dt * (target - was) / (kmh - was); starting = -1; }
+            else starting += dt;
+        }
+        if (brake < 0.05) stopping = -1;
+        else if (was > target && kmh <= target) {
+            stopping = dt * (target - kmh) / (was - kmh);
+            travelled = stopping * (target + kmh) / 7.2;
+        } else if (stopping >= 0) {
+            stopping += dt; travelled += dt * (was + kmh) / 7.2;
+            if (kmh < still) { stop = stopping; metres = travelled; stopping = -1; }
+        }
+        was = kmh;
+    }
+};
+
+// Kept until you clear it or change engines.
+struct Readings {
+    double braking = 0, acceleration = 0;                // peak g
+    RunTimer metric{100}, imperial{60 * 1.609344};
+    void update(const Telemetry& t, double dt) {
+        braking = std::min(braking, t.g); acceleration = std::max(acceleration, t.g);
+        metric.update(t.kmh, t.brake, dt); imperial.update(t.kmh, t.brake, dt);
+    }
+};
+
 static int runInteractive() {
     const std::vector<EngineSpec> specs = makeEngines();
     Studio studio;
@@ -2929,9 +2988,9 @@ static int runInteractive() {
     std::unique_ptr<Engine> incoming, outgoing;
     int cmdShift = 0; bool cmdIgnition = false, cmdCold = false, cmdAuto = false;
     Telemetry shown; std::vector<float> recorded; bool recording = false;
-    struct GPeaks { double braking = 0, acceleration = 0; } peaks;
+    Readings readings;
     std::atomic<double> thrCmd{0}, brakeCmd{0}, clutchCmd{0}, cpu{0};
-    std::atomic<bool> autoOn{false}, autoGear{false}, traction{true}, tooFast{false}, stallOpt{false};
+    std::atomic<bool> autoOn{false}, autoGear{false}, traction{true}, tooFast{false}, stallOpt{false}, launch{false};
 
     int current = 0;
     auto running = std::make_unique<Engine>(specs[0]);
@@ -2952,6 +3011,11 @@ static int runInteractive() {
         }
         if (autoOn) { running->setStall(false); driver.drive(*running, frames / static_cast<double>(RATE)); }
         else { running->setStall(stallOpt); running->setThrottle(thrCmd); running->setBrake(brakeCmd); running->setClutch(clutchCmd); running->setAutomatic(autoGear); }
+        if (launch) {                                     // clutch in until first gear is in
+            const Telemetry t = running->telemetry();
+            if (!t.launch) running->setClutch(1);
+            if (!t.shifting && t.gear != 1) running->shift(t.gear ? -1 : 1);
+        }
         running->setTraction(traction);
 
         const bool changingEngine = next != nullptr;
@@ -2970,9 +3034,8 @@ static int runInteractive() {
         cpu = cpu * 0.95 + 0.05 * used / (frames / static_cast<double>(RATE));
         std::lock_guard<std::mutex> l(mx);
         shown = running->telemetry();
-        if (changingEngine) peaks = {};
-        peaks.braking = std::min(peaks.braking, shown.g);
-        peaks.acceleration = std::max(peaks.acceleration, shown.g);
+        if (changingEngine) readings = {};
+        readings.update(shown, frames / static_cast<double>(RATE));
         if (recording) recorded.insert(recorded.end(), out, out + frames * 2);
     };
 
@@ -2984,8 +3047,8 @@ static int runInteractive() {
         return 1;
     }
 
-    Console con; Gamepad pad; WavWriter wav; std::string note; int recCount = 0;
-    double latched = 0, blip = 0; unsigned frame = 0;
+    Console con; Gamepad pad; WavWriter wav; std::string note, recName;
+    double latched = 0, blip = 0; unsigned frame = 0; bool mph = false; Telemetry t;
     auto last = std::chrono::steady_clock::now(), start = last;
     double noteUntil = 0, limitUntil = 0;
     bool padWas = false, padDriving = false, usingPad = false;
@@ -3010,6 +3073,7 @@ static int runInteractive() {
         int want = current;
         for (int k : keys) {
             if (k >= 'A' && k <= 'Z') k += 32;
+            if (k < 128 && std::strchr("ws0123456789 xzeka", k)) launch = false;       // calls off launch control
             if (k == 'q' || k == 3) g_quit = true;
             else if (k == 'w' || k == 's') { if (autoOn) { autoOn = false; say("Auto-drive off, you have the pedals"); } latched = 0; }
             else if (k >= '0' && k <= '9') { latched = k == '0' ? 0 : (k - '0') / 9.0; autoOn = false; }
@@ -3020,8 +3084,16 @@ static int runInteractive() {
             else if (k == 'z') { std::lock_guard<std::mutex> l(mx); cmdShift = -1; }
             else if (k == 'e') { std::lock_guard<std::mutex> l(mx); cmdIgnition = true; }
             else if (k == 'k') { autoOn = false; latched = 0; say("Cold start: the engine stops first"); std::lock_guard<std::mutex> l(mx); cmdCold = true; }
-            else if (k == 'a') { autoOn = !autoOn; std::lock_guard<std::mutex> l(mx); cmdAuto = true; }
-            else if ((k == 'g' || k == 't') && specs[want].propeller) continue;     // no gearbox or wheels
+            else if (k == 'a') { autoOn = !autoOn; latched = 0; std::lock_guard<std::mutex> l(mx); cmdAuto = true; }
+            else if ((k == 'g' || k == 't' || k == 'b') && specs[want].propeller) continue;     // no gearbox or wheels
+            else if (k == 'b') {                          // holds both pedals, then lets go of the brake
+                if (launch) { launch = false; latched = 1; say("Full gas until you press W, S or 0-9"); }
+                else if (!t.running) say("Launch control needs a running engine");
+                else if (t.kmh > 3) say("Launch control starts from a standstill: stop first");
+                else { autoOn = false; latched = noteUntil = 0; launch = true; }
+            }
+            else if (k == 'u') mph = !mph;
+            else if (k == 8 || k == 127) { say("Peaks and times cleared"); std::lock_guard<std::mutex> l(mx); readings = {}; }     // Backspace
             else if (k == 'g') { autoGear = !autoGear; say(autoGear ? "Automatic gearbox: just use the gas and brake" : usingPad ? "Manual gearbox: X/Z or RB/LB shift up/down" : "Manual gearbox: X/Z shift up/down"); }
             else if (k == 't') { traction = !traction; say(traction ? "Traction control on" : "Traction control off: expect wheelspin"); }
             else if (k == 'l') { stallOpt = !stallOpt; say(stallOpt ? "Stalling on: let the clutch out at idle to stall" : "Stalling off: clutch launch assist on"); }
@@ -3030,33 +3102,33 @@ static int runInteractive() {
             else if (k == '-') studio.volume = std::max(0.0, studio.volume - 0.1);
             else if (k == 'r') {
                 if (!wav.active()) {
-                    std::string name;
-                    do { name = "engine_recording_" + std::to_string(++recCount) + ".wav"; FILE* f = std::fopen(name.c_str(), "rb"); if (!f) break; std::fclose(f); } while (true);
-                    if (wav.open(name)) { std::lock_guard<std::mutex> l(mx); recorded.clear(); recording = true; say("Recording to " + name); }
+                    int n = 0; std::error_code ec;
+                    do recName = fileName(specs[want].name) + "_recording_" + std::to_string(++n) + ".wav"; while (std::filesystem::exists(recName, ec));
+                    if (wav.open(recName)) { std::lock_guard<std::mutex> l(mx); recorded.clear(); recording = true; say("Recording to " + recName); }
                     else say("Could not create a file in this folder");
                 } else {
                     std::vector<float> rest; { std::lock_guard<std::mutex> l(mx); recording = false; rest.swap(recorded); }
-                    wav.write(rest.data(), rest.size()); wav.close(); say("Recording saved: engine_recording_" + std::to_string(recCount) + ".wav");
+                    wav.write(rest.data(), rest.size()); wav.close(); say("Recording saved: " + recName);
                 }
             }
         }
         if (padOnPedals && !padDriving) {
-            latched = 0;
+            latched = 0; launch = false;
             if (autoOn) { autoOn = false; say("Auto-drive off, you have the pedals"); }
         }
         padDriving = padOnPedals;
         if (want != current) {
-            current = want; latched = 0;
+            current = want; latched = 0; launch = false;
             auto e = std::make_unique<Engine>(specs[current]); e->setCold(0); e->start();     // K plays the cold start
             std::lock_guard<std::mutex> l(mx); incoming = std::move(e);
         }
-        thrCmd = std::max({con.gasLevel(), padGas, latched, blip > 0 ? 0.85 : 0.0});
-        brakeCmd = std::max(con.braking ? 0.85 : 0.0, padBrake);
+        thrCmd = std::max({con.gasLevel(), padGas, latched, blip > 0 ? 0.85 : 0.0, launch ? 1.0 : 0.0});
+        brakeCmd = std::max(con.braking || launch ? 0.85 : 0.0, padBrake);
         clutchCmd = std::max(con.clutch ? 1.0 : 0.0, pad.clutch());
         if (tooFast.exchange(false)) say("Too fast for that gear: it would over-rev the engine");
 
-        Telemetry t; GPeaks peak; std::vector<float> rec; std::unique_ptr<Engine> dead; bool isRec;
-        { std::lock_guard<std::mutex> l(mx); t = shown; peak = peaks; rec.swap(recorded); dead = std::move(outgoing); isRec = recording; }
+        Readings seen; std::vector<float> rec; std::unique_ptr<Engine> dead; bool isRec;
+        { std::lock_guard<std::mutex> l(mx); t = shown; seen = readings; rec.swap(recorded); dead = std::move(outgoing); isRec = recording; }
         dead.reset();
         if (t.limiter) limitUntil = T + 0.2;                      // the limiter cuts in bursts
         if (wav.active() && !rec.empty()) wav.write(rec.data(), rec.size());
@@ -3069,12 +3141,15 @@ static int runInteractive() {
         const EngineSpec& s = specs[current];
         std::string o = "\x1b[H"; char line[320];
         auto put = [&](const std::string& x) { o += x + "\x1b[K\r\n"; };
-        put("\x1b[1m  FIRING ORDER\x1b[0m\x1b[38;5;245m   simulated live, no samples\x1b[0m");
-        const int rows = (static_cast<int>(specs.size()) + 2) / 3;
+        constexpr int rows = 5, perPage = 3 * rows;
+        const int count = static_cast<int>(specs.size()), page = current / perPage;
+        const std::string pageNote = "page " + std::to_string(page + 1) + " of " + std::to_string((count - 1) / perPage + 1);
+        std::snprintf(line, sizeof line, "*  FIRING ORDER*   simulated live, no samples%35s", pageNote.c_str());
+        put(styled(line));
         for (int r = 0; r < rows; ++r) {
             std::string x = " ";
             for (int c = 0; c < 3; ++c) {
-                const int i = r + c * rows; if (i >= static_cast<int>(specs.size())) continue;
+                const int i = page * perPage + r + c * rows; if (i >= count) break;
                 std::snprintf(line, sizeof line, i == current ? "\x1b[48;5;25;97m %2d %-20.20s \x1b[0m" : "\x1b[38;5;250m %2d %-20.20s \x1b[0m", i + 1, specs[i].name.c_str());
                 x += " "; x += line;
             }
@@ -3084,23 +3159,36 @@ static int runInteractive() {
         put("  \x1b[38;5;245m" + s.blurb + "\x1b[0m");
         const double scale = s.redline * 1.08;
         const bool shiftNow = t.gear > 0 && t.gear < s.gears && t.rpm > s.redline * 0.93;
-        std::snprintf(line, sizeof line, "  \x1b[1m%6.0f\x1b[0m rpm  ", t.rpm);
-        put(line + bar(t.rpm / scale, 54, 1 / 1.08 - 0.03) +
+        std::snprintf(line, sizeof line, "  *%6.0f* rpm  ", t.rpm);
+        put(styled(line) + bar(t.rpm / scale, 54, 1 / 1.08 - 0.03) +
             (T < limitUntil ? " \x1b[1;38;5;196mLIMIT\x1b[0m" : shiftNow ? " \x1b[1;38;5;78m\u25B2 SHIFT\x1b[0m" : ""));
         auto displayG = [](double g) { return std::fabs(g) < 0.005 ? 0.0 : g; };
-        std::snprintf(line, sizeof line, "  %+6.2f g    ", displayG(t.g));
-        const std::string meter = line + gMeter(t.g, 46);
-        std::snprintf(line, sizeof line, "  peak %5.2f %+.2f", displayG(peak.braking), peak.acceleration);
-        put(meter + line);
-        put("  gas   " + bar(t.throttle, 26) + "   brake " + bar(t.brake, 12) + "   clutch " + bar(1 - t.clutch, 8));
+        std::snprintf(line, sizeof line, "  *%+6.2f* g    ", displayG(t.g));
+        const std::string meter = styled(line) + gMeter(t.g, 46);
+        std::snprintf(line, sizeof line, "  peak *%5.2f* *%+.2f*", displayG(seen.braking), seen.acceleration);
+        put(meter + styled(line));
+        put(styled("  gas         ") + bar(t.throttle, 26) + styled("   brake ") + bar(t.brake, 12) + styled("   clutch ") + bar(1 - t.clutch, 8));
+        put("");
         std::string g = s.propeller ? "prop" : (t.gear == 0 ? "N" : std::to_string(t.gear));
         auto whole = [](double v) { return std::round(v) + 0.0; };   // never "-0"
-        std::snprintf(line, sizeof line, "  gear \x1b[1m%-4s\x1b[0m  %3.0f km/h   %4.0f kW   %5.0f Nm   manifold %4.2f bar", g.c_str(), whole(t.kmh), whole(t.kw), whole(t.nm), t.map * 1.013);
+        std::snprintf(line, sizeof line, "  gear *%-4s*     *%3.0f* %-4s     *%4.0f* kW     *%5.0f* Nm     manifold *%4.2f* bar",
+                      g.c_str(), whole(mph ? t.kmh / 1.609344 : t.kmh), mph ? "mph" : "km/h", whole(t.kw), whole(t.nm), t.map * 1.013);
+        put(styled(line));
+        const RunTimer& run = mph ? seen.imperial : seen.metric;
+        auto timed = [](double now, double last, const char* fmt) {                 // amber while it counts
+            char v[24] = "   --"; const bool live = now > 0;
+            if (live || last >= 0) std::snprintf(v, sizeof v, fmt, live ? now : last);
+            return (live ? "\x1b[1;38;5;214m" : "\x1b[1m") + std::string(v) + "\x1b[0m";
+        };
+        const double unit = mph ? 3.28084 : 1;                                      // feet or metres
+        put(styled(mph ? "  0-60 mph    " : "  0-100 km/h  ") + timed(run.starting, run.start, "%5.2f") +
+            styled(mph ? " s          60-0 mph    " : " s          100-0 km/h  ") + timed(run.stopping, run.stop, "%5.2f") + styled(" s  ") +
+            timed(run.stopping > 0 ? run.travelled * unit : -1, run.metres * unit, "%5.1f") + styled(mph ? " ft" : " m"));
+        std::snprintf(line, sizeof line, "  \x1b[38;5;245mgearbox\x1b[0m %s  \x1b[38;5;245mtraction\x1b[0m %s  \x1b[38;5;245mstalling\x1b[0m %s  \x1b[38;5;245mmic\x1b[0m %s  \x1b[38;5;245mvolume\x1b[0m %.0f%%",
+                      s.propeller ? "none" : (autoOn ? "auto-drive" : autoGear ? "automatic" : "manual"), traction ? "on" : "off", stallOpt ? "on" : "off", micName(studio.mic), studio.volume * 100);
         put(line);
-        std::snprintf(line, sizeof line, "  \x1b[38;5;245mgearbox\x1b[0m %s   \x1b[38;5;245mtraction\x1b[0m %s   \x1b[38;5;245mmic\x1b[0m %s   \x1b[38;5;245mvolume\x1b[0m %.0f%%",
-                      s.propeller ? "none" : (autoOn ? "auto-drive" : autoGear ? "automatic" : "manual"), traction ? "on" : "off", micName(studio.mic), studio.volume * 100);
-        put(line);
-        const char* doing = t.launch ? "\x1b[1;38;5;214mlaunch control: let go of the brake\x1b[0m"
+        const char* doing = launch ? "\x1b[1;38;5;214mlaunch control: press B again to go\x1b[0m"
+                          : t.launch ? "\x1b[1;38;5;214mlaunch control: let go of the brake\x1b[0m"
                           : std::fabs(t.slip) > 0.3 && t.kmh > 1 ? (t.slip > 0 ? "\x1b[1;38;5;196mwheelspin\x1b[0m" : "\x1b[1;38;5;196mwheels locking\x1b[0m")
                           : t.traction ? "\x1b[38;5;214mtraction control\x1b[0m"
                           : t.clutchSlip ? "\x1b[38;5;245mclutch slipping\x1b[0m" : "";
@@ -3112,10 +3200,12 @@ static int runInteractive() {
             put("  \x1b[1mRT\x1b[0m gas  \x1b[1mLT\x1b[0m brake  \x1b[1mRB\x1b[0m/\x1b[1mLB\x1b[0m gear up/down  \x1b[1mLS down\x1b[0m clutch  \x1b[1mD-pad L/R\x1b[0m engine");
             put("  \x1b[1mB\x1b[0m automatic gearbox  \x1b[1mX\x1b[0m traction control  \x1b[1mY\x1b[0m auto-drive  \x1b[1mL3\x1b[0m blip  \x1b[1mA\x1b[0m cold start");
             put("  \x1b[1mStart\x1b[0m ignition  \x1b[1mBack\x1b[0m mic  \x1b[1mR3\x1b[0m record  \x1b[1mD-pad U/D\x1b[0m volume  \x1b[1mQ\x1b[0m quit");
+            put("  Keyboard: \x1b[1mB\x1b[0m launch control  \x1b[1mU\x1b[0m km/h or mph  \x1b[1mBackspace\x1b[0m clear peaks and times");
         } else {
             put("  \x1b[1mW\x1b[0m/\u2191 gas  \x1b[1mS\x1b[0m/\u2193 brake  \x1b[1mV\x1b[0m clutch  \x1b[1mSpace\x1b[0m blip  \x1b[1m0-9\x1b[0m hold throttle  \x1b[1mX\x1b[0m/\x1b[1mZ\x1b[0m gear up/down");
-            put("  \x1b[1mG\x1b[0m automatic gearbox  \x1b[1mT\x1b[0m traction control  \x1b[1mE\x1b[0m ignition  \x1b[1mA\x1b[0m auto-drive  \x1b[1mL\x1b[0m stalling");
-            put("  \x1b[1m\u2190 \u2192\x1b[0m engine  \x1b[1mK\x1b[0m cold start  \x1b[1mC\x1b[0m mic  \x1b[1mR\x1b[0m record  \x1b[1m+/-\x1b[0m volume  \x1b[1mQ\x1b[0m quit");
+            put("  \x1b[1mB\x1b[0m launch control  \x1b[1mG\x1b[0m automatic gearbox  \x1b[1mT\x1b[0m traction control  \x1b[1mL\x1b[0m stalling");
+            put("  \x1b[1m\u2190 \u2192\x1b[0m engine  \x1b[1mE\x1b[0m ignition  \x1b[1mK\x1b[0m cold start  \x1b[1mA\x1b[0m auto-drive  \x1b[1mU\x1b[0m km/h or mph");
+            put("  \x1b[1mC\x1b[0m mic  \x1b[1m+/-\x1b[0m volume  \x1b[1mR\x1b[0m record  \x1b[1mBackspace\x1b[0m clear peaks and times  \x1b[1mQ\x1b[0m quit");
         }
         std::string warn = cpu > 0.9 ? "This computer cannot keep up; build with optimisation (-O2)" : "";
         o += "  \x1b[38;5;214m" + (T < noteUntil ? note : warn) + "\x1b[0m\x1b[K\x1b[J";
@@ -3221,8 +3311,7 @@ int main(int argc, char** argv) {
         std::error_code ec; std::filesystem::create_directories(argv[2], ec);     // a failure shows up when writing
         for (size_t i = 0; i < specs.size(); ++i) {
             char num[24]; std::snprintf(num, sizeof num, "%02d_", static_cast<int>(i + 1));
-            std::string f = specs[i].name; for (char& c : f) if (c == ' ') c = '_';
-            if (!renderFile(specs[i], std::string(argv[2]) + "/" + num + f + ".wav", sec)) return 1;
+            if (!renderFile(specs[i], std::string(argv[2]) + "/" + num + fileName(specs[i].name) + ".wav", sec)) return 1;
         }
         return 0;
     }
