@@ -236,10 +236,11 @@ struct EngineSpec {
     std::string name, blurb;
     Kind   kind = Kind::FourStroke;
     bool   diesel = false;
-    bool   reductionStart = false;               // geared starter motor, on a two-stroke a kick start
+    bool   reductionStart = true;                // geared starter motor, on a two-stroke a kick start; false = silent
     double startLoud = 2.5;                      // loudness of the starter
     double startClatter = 0;                     // a big twin's starter rattles at every compression
     double starterGear = 1;                      // whine of its reduction gear
+    double starterDull = 0;                      // Hz, above this its sound fades, 0 = bright
     double starterDecay = 0;                     // how fast its sound fades after release, per second
     bool   fadeCrank = false;                    // its sound fades as the engine nears idle
     bool   spragStart = false;                   // permanently meshed bike starter
@@ -344,10 +345,10 @@ public:
                                  if (spec.reductionStart) {
                                      if (rpm() > spec.idle * (0.85 + lightHold())) { starter = catchT = 0; startT = -1; return; }     // still turning, picks up by itself
                                      drive.engage(spec, cold); catchT = 1;
-                                     if (motor.kick) { boot.engage(spec); catchT = (cold > 0.5 ? KICK : 0) + 0.13; }      // cold: the second kick does it
+                                     if (kick) { boot.engage(spec); catchT = (cold > 0.5 ? KICK : 0) + 0.13; }      // cold: the second kick does it
                                      return;
                                  }
-                                 catchT = 0.35 + motor.wait * cold + 0.30 * grit.uni(); }
+                                 catchT = 0.35 + 0.30 * grit.uni(); }
     bool startSounds() const   { return spec.reductionStart && starter > 0; }
     double lightHold() const   { return std::max(0.25 + 0.10 * drive.compact, 0.010 / spec.inertia); }   // light engines need the starter longer
     void warmStart()           { ignition = true; catchT = cold = 0; omega = spec.idle * 2 * PI / 60; }
@@ -472,12 +473,12 @@ public:
             const double pickup = (1 - smooth01((startT - 0.35) / 1.4)) * (1 - smooth01(thrLP / 0.25));
             const double cut = spec.cyl.size() >= 8 ? 0 : spec.cyl.size() <= 4 ? 0.60 : 0.90;
             const double flow = 1 - cut * (1 - spec.startOpen) * pickup;
-            const double dry = motor.kick && !boot.fired ? 0.008 : 1;          // no fire yet, only air
+            const double dry = kick && !boot.fired ? 0.008 : 1;          // no fire yet, only air
             puffing += (dry - puffing) * DT * (dry < puffing ? 1000 : 150);
             exL *= flow; exR *= flow; in *= flow;
-            for (int i = 0; i < 2; ++i) hissDelta[i] *= flow * (motor.kick ? puffing : 1);
-            if (motor.kick) { exL *= puffing; exR *= puffing; in *= puffing; }
-            const double shake = motor.kick ? 0 : spec.caseLevel * drive.caseSound(torque, pickup, grit);
+            for (int i = 0; i < 2; ++i) hissDelta[i] *= flow * (kick ? puffing : 1);
+            if (kick) { exL *= puffing; exR *= puffing; in *= puffing; }
+            const double shake = kick ? 0 : spec.caseLevel * drive.caseSound(torque, pickup, grit);
             mech += shake; cranked += shake;
         }
         else breath += catchT > 0 && cranking() ? (1 - breath) * DT * 5 : -breath * DT * 60;      // huffing through the pipes before it fires
@@ -592,7 +593,7 @@ private:
     double vel = 0, accel = 0, wheel = 0, slip = 0, tyreF = 0, gTop = 1, tcCut = 0, tcHeld = 0, showT = 0;
     bool   tcOn = true;
     double bovPhase = 0, bovT = 0, bovAmp = 0, lastThr = 0;
-    double phTurbo = 0, phBlower = 0, phGear = 0, phTooth = 0, phProp = 0;
+    double phTurbo = 0, phBlower = 0, phGear = 0, phProp = 0;
     OnePole bovLp, bovHp, propLp, propHp, whLp, roadLp, windLp, windHp, scrubLp;
     Biquad sq1, sq2;
     double sqEnv = 0, clunk = 0;
@@ -603,8 +604,8 @@ private:
     OnePole sway, soft, wet;
     Biquad cheeks;
 
-    Biquad res[3], cog[3];
-    double cranked = 0, grind = 0, pullAvg = 8, tooth = 0, thud = 0, breath = 0; OnePole cogLp;     // see starterSound()
+    Biquad res[3];
+    double cranked = 0, breath = 0; OnePole dullLp;                    // see starterSound()
     Rng chain{0x5bd1e995u}; double link = 0; Biquad links[2];
     double clink = 0; Biquad basket[3];           // see clutchRattle()
     double tick = 0, ringing = 0; OnePole tickLp, knockHp, mechLp, ringLp1, ringLp2;
@@ -693,10 +694,9 @@ private:
         for (int i = 0; i < 3; ++i) res[i].bandpass(spec.block[i], i == 0 ? 2.2 : 3.0, SR);
         if (spec.pumpInjector) { head.bandpass(690, 1.1, SR); needle.bandpass(2150, 1.4, SR); }
         grit.s ^= static_cast<uint32_t>(spec.redline * 977 + spec.litres * 1e5);       // no two starters share their noise
-        motor = pickStarter();
+        kick = spec.reductionStart && spec.kind == Kind::TwoStroke;
+        if (spec.starterDull > 0) dullLp.set(spec.starterDull);
         basket[0].bandpass(1450, 9, SR); basket[1].bandpass(2350, 12, SR); basket[2].bandpass(3600, 14, SR);
-        const double mp = motor.pitch;
-        cog[0].bandpass(620 * mp, 0.9, SR); cog[1].bandpass(1350 * mp, 0.8, SR); cog[2].bandpass(2800 * mp, 0.8, SR); cogLp.set(2200 * mp);
         links[0].bandpass(1.4 * spec.block[0], 1.2, SR); links[1].bandpass(1.2 * spec.block[1], 1.2, SR);
         tickLp.set(5500); knockHp.set(700); mechLp.set(9000); ringLp1.set(1000); ringLp2.set(1000);
         kOpen = lpCoef(25); kClose = lpCoef(spec.shiftTime < 0.1 ? 18 : 11);
@@ -910,7 +910,7 @@ private:
         overrun = !settling && want < 0.02 && thrLP < 0.08 && !spec.diesel && r > spec.idle * (overrun ? 1.5 : 2.0);
         fuelCut = clampd(fuelCut + DT * (overrun ? 7.0 : (want > 0.02 ? -40.0 : -4.0)), 0, 1);
         coasting = plain ? 0 : overrun || fuelCut > 0 ? coasting + DT : 0;
-        if (spec.reductionStart && catchT > 0 && !motor.kick) {
+        if (spec.reductionStart && catchT > 0 && !kick) {
             const double need = spec.coldTurns > 0 ? spec.coldTurns : 1.5 - 0.7 * drive.compact;
             if (!ignition || drive.turns >= std::min(1.05, need) + std::max(0.0, need - 1.05) * cold || kickT > 2) catchT = 0;
         } else if (catchT > 0) catchT -= DT;                                   // still cranking, not caught yet
@@ -1165,7 +1165,7 @@ private:
         const double Vn = volume(a);
         const double Vcc = 2.5 * Vd - (Vn - Vc), VccOld = 2.5 * Vd - (c.V - Vc);
         c.Pcc *= std::pow(VccOld / Vcc, 1.35);
-        if (motor.kick && omega < 1) c.P += (PATM - c.P) * DT * 6;      // between two kicks it leaks past the rings
+        if (kick && omega < 1) c.P += (PATM - c.P) * DT * 6;      // between two kicks it leaks past the rings
         compress(c, Vn, ph, dTheta, c.Pcc, torque, knock);
         if (spec.reductionStart && c.burning && c.xb > 0) boot.fired = true;
         exhaustFlow(c, Aex * 2.3 * opening(a, spec.evo, 360 - spec.evo));
@@ -1404,8 +1404,8 @@ private:
         if (spec.blown == Blown::Roots) drag += 0.10 * boost * vol / strokes * 4;
         T -= omega > 0.5 ? drag : drag * omega * 2;
 
-        if (spec.reductionStart) T += motor.kick ? boot.step(omega, cold, cranking()) : drive.step(spec, omega, cold, cranking());
-        else if (cranking()) T += std::max(0.0, starterFree() - omega) * peakTorque * (0.09 - 0.022 * cold) / motor.turn;
+        if (spec.reductionStart) T += kick ? boot.step(omega, cold, cranking()) : drive.step(spec, omega, cold, cranking());
+        else if (cranking()) T += std::max(0.0, starterFree() - omega) * peakTorque * (0.09 - 0.022 * cold);
         torqueLP += (T - torqueLP) * DT * 14;
         showT += (T - showT) * DT * 5;
 
@@ -1508,7 +1508,7 @@ private:
             if (chain.uni() < rpm() * 0.4 * DT) link += 0.3 + chain.uni();
             link -= link * DT * 9000;
             const double y = 3 * spec.chatter * std::min(1.0, spec.idle / rpm()) * link * chain.bi();      // drowned out at speed
-            mech += (links[0].run(y) + 0.8 * links[1].run(y)) * (motor.kick ? puffing : 1);
+            mech += (links[0].run(y) + 0.8 * links[1].run(y)) * (kick ? puffing : 1);
         }
         mech += starterSound();
         if (spec.dryClutch > 0) mech += clutchRattle();
@@ -1706,56 +1706,16 @@ private:
         static constexpr double KNOCK = 0.30, CLACK = 0.045;
     } boot;
 
-    // The simpler starters, fitted to the engine. Wait: extra seconds of cold cranking. Pitch: how
-    // bright the gears are. Lug: how much each compression slows it. Kick: no motor, a boot on a lever.
-    struct Starter { double turn = 1, wait = 0.35, pitch = 1, lug = 0.6; bool kick = false; double teeth = 130, tone = 0.4; };
-    Starter motor;
+    bool kick = false;                                                     // no motor, a boot on a lever
     static constexpr double KICK = 1.65;                                   // seconds from one kick to the next
-    Starter pickStarter() const {
-        Starter m;
-        if (spec.reductionStart) { m.kick = spec.kind == Kind::TwoStroke; return m; }
-        const double each = spec.litres / static_cast<double>(spec.cyl.size());
-        if (spec.flap)                           m.wait = 0;
-        else if (spec.propeller)                 m = {0.42, 1.00, 1.15};                   // inertia starter, very slow
-        else if (spec.diesel && spec.litres > 6) m = {0.72, 0.55, 1.20, 0.3};              // big geared starter
-        else {
-            if (spec.mass < 450)                 m = {1.20, 0.05, 1.20};                   // motorbike
-            // High compression and big cylinders are harder to turn.
-            m.turn *= clampd(1 - 0.022 * (spec.compression - 10) - 0.25 * (each - 0.55), 0.78, 1.15);
-        }
-        // A bigger engine has more flywheel teeth, and it rings lower, like the rest of its block.
-        m.teeth = clampd(110 + 9.5 * spec.litres, 110, 176);
-        m.pitch = clampd(m.pitch * std::pow(3 / spec.litres, 0.30) * std::sqrt(spec.block[0] / 850)
-                         * clampd(std::pow(0.05 * spec.litres / spec.inertia, 0.35), 0.8, 1.25), 0.60, 1.75);
-        // Lightly loaded teeth whine, heavily loaded ones grind.
-        m.tone = clampd(2.4 / (each * spec.compression), 0.2, 0.9);
-        return m;
-    }
-    bool cranking() const { return starter > 0 && (!motor.kick || std::fmod(kickT, KICK) < 0.40); }
-    // The starter pinion grinds on the flywheel teeth. Each tooth hits a little differently, and
-    // the motor strains into every compression, then runs on until the next one.
+    bool cranking() const { return starter > 0 && (!kick || std::fmod(kickT, KICK) < 0.40); }
     double starterSound() {
-        if (spec.reductionStart) {
-            const double gain = spec.fadeCrank ? 1 - smooth01((rpm() / spec.idle - 0.35) / 0.45) : 1;
-            return cranked = spec.startLoud * (motor.kick ? boot.sound(grit) : gain * drive.coastGain * drive.sound(omega, grit, spec.starterGear));
-        }
-        const bool on = cranking() && !spec.flap;
-        if (on && grind < 1e-3) { thud = 1; pullAvg = 45 * motor.turn; }                                 // the pinion slams into mesh
-        grind += ((on ? 1 : 0) - grind) * DT * (on ? 40 : 25);
-        if (grind < 1e-3) return 0;
-        const double pull = std::max(0.0, starterFree() - omega);
-        pullAvg += (pull - pullAvg) * DT * 5;
-        const double wobble = 1 + 0.22 * std::cos(thetaDeg * PI / 180);     // the flywheel never runs quite true
-        const double strain = clampd(1 - motor.lug + motor.lug * pull / (pullAvg + 0.3), 0.3, 1.6) * wobble;
-        phTooth += omega * motor.teeth / (2 * PI) * DT;
-        if (phTooth >= 1) { phTooth -= 1; tooth = 0.45 + 0.8 * grit.uni(); }
-        tooth -= tooth * DT * 1100;
-        thud -= thud * DT * 45;
-        const double x = cogLp.lp((tooth * (motor.tone + grit.bi()) + 0.55 * grit.bi()) * strain + 0.15 * thud * grit.bi());
-        const double y = cog[0].run(x) + cog[1].run(x) * 0.9 + cog[2].run(x) * 0.7;
-        return grind * 0.46 * y;
+        if (!spec.reductionStart) return 0;
+        const double gain = spec.fadeCrank ? 1 - smooth01((rpm() / spec.idle - 0.35) / 0.45) : 1;
+        const double y = spec.startLoud * (kick ? boot.sound(grit) : gain * drive.coastGain * drive.sound(omega, grit, spec.starterGear));
+        return cranked = spec.starterDull > 0 ? dullLp.lp(y) : y;
     }
-    double starterFree() const { return motor.turn * (33.75 - 10.5 * cold); }           // rad/s, slower when cold
+    double starterFree() const { return 33.75 - 10.5 * cold; }           // rad/s, slower when cold
     double roadSound() {
         if (muteExtras || spec.propeller) return 0;
         const double n = rng.bi(), sp = vel / 40;
@@ -1929,6 +1889,8 @@ static std::vector<double> even(int n, double cycle = 720) {
     });
 
     add("Fighter-plane V12", "27 L supercharged, twelve open stub exhausts", [](EngineSpec& s) {
+        s.reductionStart = true; s.coldTurns = 2; s.startFast = 60; s.startFlare = 0.2; s.startOpen = 1; s.startLoud = 1.2; s.startHiss = 0.25;
+        s.starterGear = 0.5; s.starterDull = 1800;
         // Every cylinder exhales through its own short stack: twelve separate "banks".
         s.cyl = layout(even(12), {0, 11, 4, 7, 2, 9, 5, 6, 1, 10, 3, 8},
                        {0.22, 0.14, 0.19, 0.12, 0.17, 0.24, 0.15, 0.21, 0.13, 0.23, 0.16, 0.20});
@@ -2043,6 +2005,7 @@ static std::vector<double> even(int n, double cycle = 720) {
     });
 
     add("Fart Engine", "100 cc natural gas single, one loose valve, no muffler", [](EngineSpec& s) {
+        s.reductionStart = false;
         s.kind = Kind::TwoStroke;
         s.cyl = layout({0}, {0}, {0.05});
         s.litres = 0.10; s.compression = 7; s.idle = 1500; s.redline = 8000; s.inertia = 0.006; s.friction = 1.5;
@@ -2313,6 +2276,8 @@ static std::vector<double> even(int n, double cycle = 720) {
     });
 
     add("Semi-truck Diesel", "13 L turbo six, clatter and whistle", [](EngineSpec& s) {
+        s.reductionStart = true; s.coldTurns = 2.5; s.startFast = 0; s.startFlare = 0; s.startOpen = 1; s.startLoud = 1.9;
+        s.starterGear = 0.5; s.starterDull = 2500;
         s.diesel = true;
         s.cyl = layout(even(6), {0}, {0.40, 0.45, 0.50, 0.42, 0.48, 0.52});
         s.litres = 13; s.boreStroke = 0.81; s.compression = 16.5; s.idle = 600; s.redline = 2150; s.inertia = 3.4;
@@ -2326,6 +2291,8 @@ static std::vector<double> even(int n, double cycle = 720) {
     });
 
     add("Radial Aircraft", "30 L nine-cylinder and a big propeller", [](EngineSpec& s) {
+        s.reductionStart = true; s.coldTurns = 2; s.startFast = 60; s.startFlare = 0.2; s.startOpen = 1; s.startLoud = 1.2; s.startHiss = 0.25;
+        s.starterGear = 0.5; s.starterDull = 1800;
         // Fires every second cylinder around the circle: 1-3-5-7-9-2-4-6-8.
         s.cyl = layout(even(9), {0}, {0.35, 0.48, 0.62, 0.75, 0.90, 0.42, 0.55, 0.70, 0.82});
         s.litres = 30; s.boreStroke = 0.89; s.compression = 6.7; s.idle = 520; s.redline = 2400; s.inertia = 11;
