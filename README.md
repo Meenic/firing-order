@@ -205,6 +205,10 @@ Other projects and writing on engine sound from simulation and physical models:
 - [Contributing](CONTRIBUTING.md)
 - [Roadmap](ROADMAP.md)
 
+## Support
+
+This is free and open source and always will be. If you had fun with it and want to help with development costs, you can [sponsor me on GitHub](https://github.com/sponsors/Meenic). Thanks!
+
 ## Licence
 
 [MIT](LICENSE)
