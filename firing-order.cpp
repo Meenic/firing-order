@@ -447,7 +447,7 @@ public:
             else                              stepFourStroke(c, dTheta, torque, knock, runnerFlow);
         }
 
-        if (spec.pumpInjector) running += ((starter > 0 || catchT > 0 ? 0.0 : 1.0) - running) * DT * 24;
+        if (spec.pumpInjector) running += (((starter > 0 && startT <= 0) || catchT > 0 ? 0.0 : 1.0) - running) * DT * 60;
         stepIntake(runnerFlow, in);
         stepExhaust(exL, exR);
         if (spec.flap) exL = exR = flapSound();
@@ -1236,7 +1236,7 @@ private:
         exFlow -= exFlow * DT * 6;
         // 0 with no flow, 1 from about 70% of the redline at full load.
         fresh = plain || spec.diesel ? 0 : starter > 0 || catchT > 0 ? 1 : std::max(0.0, fresh - DT / 1.5);
-        const double pull = clampd(exFlow / rushRef, 0, 1), load = inCabin || plain ? 1 : std::max(pull, fresh);
+        const double pull = clampd(exFlow / rushRef, 0, 1), load = inCabin || plain || spec.pumpInjector ? 1 : std::max(pull, fresh);
         if (!plain) loose += (spec.bare * clampd(2 * pull - 1, 0, 1) - loose) * DT / 0.4;
         // A diesel knocks and hisses in full, except rolling along with little gas.
         ease = plain ? 0 : !spec.diesel ? 1 - fresh : inCabin ? 0 : clampd(vel / 5, 0, 1) * clampd(2 - 2 * load, 0, 1);
@@ -1474,7 +1474,7 @@ private:
         clunk -= clunk * DT * 420;
         // A diesel knocks almost as hard at idle as under load, and the whole block rings with it.
         double low = 1, knocks = k, ring = 0;
-        if (spec.diesel && !plain) {
+        if (spec.diesel && !plain && !spec.pumpInjector) {
             const double top = 0.7 * spec.redline;
             low = 1 + (std::max(1.0, top / std::max(rpm(), 0.9 * spec.idle)) - 1) * (1 - ease * (0.2 + 0.8 * thrLP));
             const double f = inCabin ? 0 : clampd((low - 1) / (top / spec.idle - 1), 0, 1);      // 1 at idle, 0 at high revs
@@ -1488,13 +1488,17 @@ private:
         mech = mechLp.lp(y) * gMech * spec.mechLevel;
         if (muteExtras) return;
         if (spec.pumpInjector) {
-            cam -= cam * DT / 0.007;
-            seat -= seat * DT / 0.0016;
+            // Shorter strikes at high revs, or they run together into a hiss.
+            const double gap = 30 / std::max(rpm(), 300.0);                 // seconds between strikes
+            const double brief = std::min(1.0, 0.28 * gap / 0.007);
+            cam -= cam * DT / (0.007 * brief);
+            seat -= seat * DT / (0.0016 * std::sqrt(brief));
             const double rattle = head.run(camNoise.bi() * cam);
             const double tap = needle.run(camNoise.bi() * seat);
             const double speed = rpm() / spec.redline;
             mech *= 1 - running * (0.48 + 0.33 * turbo);
-            mech += (0.30 + 1.65 * speed + 0.45 * turbo) * (2.5 * rattle + 1.16 * tap);
+            const double fired = startT >= 0 ? 1 + 7 * std::exp(-startT / 0.35) : 1;        // it clatters hardest as it catches
+            mech += (0.45 + 0.80 * speed + 0.25 * turbo) * (2.5 * rattle + 1.16 * tap) * fired;
         }
 
         if (spec.chatter > 0) {                                             // chain, clutch and gears: many small loose hits per turn
@@ -1531,7 +1535,7 @@ private:
         double time = 0, turns = 0, w = 0, current = 0, load = 0, twist = -0.002;
         double impact = 0, force = 0, overrun = 0, release = 0, tap = 0, coastGain = 1;
         bool powered = false, active = false;
-        bool bike = false, sprag = false;
+        bool bike = false, sprag = false, diesel = false;
         Biquad rod, airLp, block, bell, cover, mount, head, shell, low; OnePole high, airHp;
         double clatter = 0, chunk = 0, rap = 0, knock = 0, blow = 0, song = 0, wander = 0, stress = 0, settle = 0, worn = 0, cylinderLoad = 1, compact = 0, heavy = 0;
         double caseSound(double torque, double pickup, Rng& rng) {
@@ -1560,7 +1564,7 @@ private:
             shell.bandpass(330 * pitch, 4, SR);
             mount.bandpass(480 * pitch, 5, SR);
             head.bandpass(1500 * pitch, 2, SR);
-            sprag = s.spragStart;
+            sprag = s.spragStart; diesel = s.diesel;
             block.bandpass(550 * pitch, 9, SR);
             bell.bandpass(1110 * pitch, sprag ? 5 : 8, SR);
             cover.bandpass((sprag ? 2100 : 2600) * pitch, 3, SR);
@@ -1615,8 +1619,9 @@ private:
             if (!active) return 0;
             const double tooth = fly.run(omega * ring / (2 * PI), rng, worn);
             const double gear = gearLevel * reduction.run(w * armature / (2 * PI), rng, worn);
+            const double least = diesel ? 0.25 * std::min(1.0, w / 400) : 0;     // keeps grinding between compressions
             const double strain = load / (100 * size);
-            force += (strain - force) * DT * (force < strain ? 1100 : 125 - 80 * heavy);
+            force += (std::max(strain, least) - force) * DT * (force < strain ? 1100 : 125 - 80 * heavy);
             const double rolling = w / 1200;
             tap -= tap * DT * 310; knock += (tap - knock) * DT * 1500;           // the slack closes with a knock, not a click
             impact -= impact * DT * 71; blow += (impact - blow) * DT * 1500;
@@ -2190,6 +2195,7 @@ static std::vector<double> even(int n, double cycle = 720) {
     });
 
     add("1.9 TDI", "1.9 L pump-injector diesel, clatter and early boost", [](EngineSpec& s) {
+        s.reductionStart = true; s.coldTurns = 2.4; s.startFast = 60; s.startFlare = 0.1; s.startOpen = 1; s.startLoud = 1.5;
         s.diesel = true;
         s.cyl = layout(even(4), {0}, {0.24, 0.20, 0.21, 0.25});    // fires 1-3-4-2 into a short log manifold
         s.litres = 1.9; s.boreStroke = 0.83; s.compression = 19; s.idle = 900; s.redline = 4700; s.inertia = 0.15;
@@ -2197,7 +2203,8 @@ static std::vector<double> even(int n, double cycle = 720) {
         s.headerDia = 0.036;
         s.exhaust = {{0.15, 0.045, 2800, 0.84}, {1.9, 0.055, 5500, 0.97}, {0.50, 0.160, 2400, 0.93}, {0.60, 0.054, 6000, 0.97}};
         s.steep = 0.8; s.blown = Blown::Turbo; s.boostBar = 1.2; s.spool = 0.75; s.whistle = 1.4;
-        s.inLevel = 0.32; s.mechLevel = 0.50; s.plain = true; s.pumpInjector = true;
+        s.inLevel = 0.32; s.mechLevel = 0.50; s.pumpInjector = true;
+        s.topVar = 0.5; s.exNoise = 0.6; s.intakeHiss = 0.6;
         s.mass = 1350; s.vmax = 255; s.gears = 6; s.spread = 5.6; s.shiftTime = 0.25;    // long gears: tops out near 200 km/h
         s.block = {{800, 1750, 3300}};
         s.grip = 0.65;                             // front-wheel drive
