@@ -250,6 +250,7 @@ struct EngineSpec {
     double bypassRev = 0;                        // share of it left when you rev
     double bypassHold = 2, bypassClose = 0;      // seconds until it closes, how slowly; 0 = plain fade
     double startHiss = 1;                        // hiss of the intake and tailpipe while it catches
+    double hissBack = 1.5;                       // seconds until that hiss is back in full
     double startFast = 500, startFlare = 0.20;   // extra rpm when cold, flare in multiples of idle
     bool   pumpInjector = false;                 // the camshaft drives the injectors, so they knock
     std::vector<CylSpec> cyl;
@@ -569,6 +570,7 @@ private:
     double loose = spec.plain ? 1 : 0;                             // how much of spec.bare is heard now
     double running = 0;                           // pump injectors: silent (0) while cranking, else 1
     double ease = 1;                              // ease: 0 lets a diesel knock and hiss in full, see stepExhaust()
+    double hushed = 0;                            // 1 while cranking, gone hissBack seconds later
     double fresh = 0;                             // 1 = the plain mix while cranking, gone 1.5 s after the engine runs
     double still = 1;                             // 0 once the engine is off and has stopped
     double air = 1, hush = 1, warm = 1, calm = 0.2, rush = 0, rushRef = 1, exDull = 1, exBright = 1, inDull = 1, inBright = 1;     // flow noise, see stepExhaust()
@@ -1188,7 +1190,7 @@ private:
     }
 
     // ---- intake manifold, throttle and air inlet -------------------------------------
-    double pickupHiss() const { return 1 - (1 - spec.startHiss) * fresh; }
+    double pickupHiss() const { return 1 - (1 - spec.startHiss) * hushed; }
 
     void stepIntake(double runnerFlow, double& in) {
         duct.arrive(1.0);
@@ -1236,6 +1238,7 @@ private:
         exFlow -= exFlow * DT * 6;
         // 0 with no flow, 1 from about 70% of the redline at full load.
         fresh = plain || spec.diesel ? 0 : starter > 0 || catchT > 0 ? 1 : std::max(0.0, fresh - DT / 1.5);
+        hushed = plain || spec.diesel ? 0 : starter > 0 || catchT > 0 ? 1 : std::max(0.0, hushed - DT / spec.hissBack);
         const double pull = clampd(exFlow / rushRef, 0, 1), load = inCabin || plain || spec.pumpInjector ? 1 : std::max(pull, fresh);
         if (!plain) loose += (spec.bare * clampd(2 * pull - 1, 0, 1) - loose) * DT / 0.4;
         // A diesel knocks and hisses in full, except rolling along with little gas.
@@ -1956,7 +1959,7 @@ static std::vector<double> even(int n, double cycle = 720) {
     });
 
     add("Nissan 350Z", "3.5 L VQ35HR V6, dual exhaust, pops on lift-off", [](EngineSpec& s) {
-        s.reductionStart = true; s.startOpen = 1; s.startFlare = 0.9; s.caseLevel = 0.25;
+        s.reductionStart = true; s.startHiss = 0.15; s.hissBack = 5; s.startOpen = 1; s.startFlare = 0.9; s.caseLevel = 0.25;
         s.cyl = layout(even(6), {0, 1}, {0.55});
         s.litres = 3.498; s.boreStroke = 95.5 / 81.4; s.compression = 10.6;
         s.idle = 750; s.redline = 7500; s.inertia = 0.38;
@@ -2013,7 +2016,7 @@ static std::vector<double> even(int n, double cycle = 720) {
     });
 
     add("Rally Five-cylinder", "2.2 L turbo, offbeat warble, flutter, bangs", [](EngineSpec& s) {
-        s.reductionStart = true; s.startFlare = 0.6; s.startOpen = 1;
+        s.reductionStart = true; s.startHiss = 0.15; s.hissBack = 5; s.startFlare = 0.6; s.startOpen = 1;
         s.caseLevel = 0.15; s.starterDecay = 20; s.startLoud = 1.65;
         s.cyl = layout(even(5), {0}, {0.40, 0.52, 0.46, 0.58, 0.43});
         s.litres = 2.2; s.boreStroke = 0.94; s.compression = 8.0; s.idle = 1050; s.redline = 8000; s.inertia = 0.11;
@@ -2100,7 +2103,7 @@ static std::vector<double> even(int n, double cycle = 720) {
     });
 
     add("Boxer Four Turbo", "2.5 L, unequal headers, that off-beat rumble", [](EngineSpec& s) {
-        s.reductionStart = true; s.startFlare = 0.5; s.startOpen = 1;
+        s.reductionStart = true; s.startHiss = 0.15; s.hissBack = 5; s.startFlare = 0.5; s.startOpen = 1;
         s.caseLevel = 0.04; s.starterDecay = 20; s.startLoud = 1.0;
         // One side's pulses travel almost a metre further before they reach the collector.
         s.cyl = layout(even(4), {0}, {0.50, 0.58, 1.35, 1.48});
@@ -2130,7 +2133,7 @@ static std::vector<double> even(int n, double cycle = 720) {
     });
 
     add("2.0 TSI EA888", "2.0 L turbo hot hatch, quick spool, dual-clutch", [](EngineSpec& s) {
-        s.reductionStart = true; s.startFlare = 0.4; s.startOpen = 1;
+        s.reductionStart = true; s.startHiss = 0.15; s.hissBack = 5; s.startFlare = 0.4; s.startOpen = 1;
         s.caseLevel = 0.15; s.starterDecay = 20; s.startLoud = 0.65;
         // Fires 1-3-4-2. The manifold is cast into the head: 1+4 and 2+3 each share a port to the turbo.
         s.cyl = {{0, 0, 0.16, 0}, {180, 0, 0.12, 1}, {360, 0, 0.16, 0}, {540, 0, 0.12, 1}};
@@ -2145,7 +2148,7 @@ static std::vector<double> even(int n, double cycle = 720) {
     });
 
         add("VQ35 Trumpet V6", "3.5 L V6, test pipes, Y-pipe, straight-piped", [](EngineSpec& s) {
-        s.reductionStart = true; s.startFlare = 1.2; s.startOpen = 1; s.startLoud = 3; s.caseLevel = 0.25;
+        s.reductionStart = true; s.startHiss = 0.15; s.hissBack = 5; s.startFlare = 1.2; s.startOpen = 1; s.startLoud = 3; s.caseLevel = 0.25;
         // 60-degree V6, even-firing alternating banks; slightly uneven cast manifold runners
         s.cyl = layout(even(6), {0, 1}, {0.52, 0.56, 0.60, 0.54, 0.58, 0.62});
         s.litres = 3.5; s.boreStroke = 1.17; s.compression = 10.3; s.idle = 750; s.redline = 7100; s.inertia = 0.16;
@@ -2161,7 +2164,7 @@ static std::vector<double> even(int n, double cycle = 720) {
     });
 
     add("2 AM Fart Can Civic", "1.6 L SOHC, cat-delete, eBay 4-inch coffee can", [](EngineSpec& s) {
-        s.reductionStart = true; s.startFlare = 0.8; s.startOpen = 0.8;
+        s.reductionStart = true; s.startHiss = 0.15; s.hissBack = 5; s.startFlare = 0.8; s.startOpen = 0.8;
         s.caseLevel = 0.15; s.starterDecay = 20; s.startLoud = 1.7;
         // Classic 1.6 L undersquare economy four with a cheap uneven manifold
         s.cyl = layout(even(4), {0}, {0.45, 0.52, 0.48, 0.55});
@@ -2279,7 +2282,7 @@ static std::vector<double> even(int n, double cycle = 720) {
     });
 
     add("Cruiser V-twin", "1.8 L, 45 degree, uneven potato-potato beat", [](EngineSpec& s) {
-        s.reductionStart = true; s.startClatter = 1; s.startLoud = 2; s.coldTurns = 2.3;
+        s.reductionStart = true; s.startHiss = 0.15; s.hissBack = 5; s.startClatter = 1; s.startLoud = 2; s.coldTurns = 2.3;
         s.caseLevel = 0.04; s.startOpen = 1; s.starterDecay = 20; s.starterGear = 0.06;
         // A shared crankpin gives firing gaps of 315 and 405 degrees.
         s.cyl = layout({0, 315}, {0, 0}, {0.37, 0.51});
