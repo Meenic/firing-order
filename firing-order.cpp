@@ -2399,6 +2399,93 @@ static std::vector<double> even(int n, double cycle = 720) {
         s.grip = 0.60; s.pedalTime = 0.24;         // front-wheel drive MPV
     });
 
+    add("KTM 690 SMC R", "693 cc LC4 four-stroke single, supermoto thump", [](EngineSpec& s) {
+        s.reductionStart = true; s.caseLevel = 0.05; s.starterDecay = 20; s.startOpen = 1;
+        s.spragStart = true; s.startLoud = 1.2; s.startHiss = 0.20; s.fadeCrank = true;
+        s.coldTurns = 2.2; s.startFast = 150; s.startFlare = 0.1;    // When cold, fire on the second compression stroke.
+        s.cyl = layout({0}, {0}, {0.58});
+        s.litres = 0.693; s.boreStroke = 105.0 / 80; s.compression = 12.7; s.rodRatio = 1.8;
+        s.idle = 1500; s.redline = 8800; s.inertia = 0.032;
+        s.breath = 1.5; s.evo = 120; s.evc = 382; s.ivo = 338; s.ivc = 606;
+        s.friction = 0.6; s.walls = 0.45; s.burnDur = 58; s.burnVar = 0.04; s.topVar = 0.4;
+        s.headerDia = 0.045;
+        s.exhaust = {{0.48, 0.048, 12000, 0.985}, {0.40, 0.095, 7400, 0.96}, {0.11, 0.050, 11500, 0.99}};
+        s.steep = 1.2; s.deep = 1.35; s.exNoise = 0.85; s.idleHiss = 0.45; s.crackle = 0.65;
+        s.runnerLen = 0.16; s.plenum = 1.0; s.ductLen = 0.18;
+        s.inLevel = 0.42; s.mechLevel = 0.15; s.gearWhine = 0.06;
+        s.mass = 225; s.vmax = 206; s.gears = 6; s.spread = 2.8; s.shiftTime = 0.065;    // with rider, reaches 195 km/h in sixth
+        s.block = {{900, 2000, 3900}};
+        s.grip = 0.95; s.squeal = 0.7; s.pedalTime = 0.12;
+    });
+
+    add("Citroen 2CV Flat-2", "602 cc air-cooled M28/1 flat-twin, one putt per turn", [](EngineSpec& s) {
+        s.startFast = 250; s.startOpen = 1; s.caseLevel = 0.15; s.starterDecay = 20; s.startLoud = 1.1;
+        s.cyl = layout({0, 360}, {0, 0}, {0.58, 0.62});
+        s.litres = 0.602; s.boreStroke = 1.057; s.compression = 8.5; s.idle = 850; s.redline = 6000; s.inertia = 0.08;
+        s.breath = 1.1; s.burnDur = 62; s.burnVar = 0.12; s.topVar = 0.45;
+        s.walls = 1.4; s.friction = 1.5;           // includes the crank-driven cooling fan
+        s.headerDia = 0.034;
+        // Both headers meet in the cross-box under the gearbox. A long pipe feeds the rear silencer.
+        s.exhaust = {{0.44, 0.110, 2800, 0.93}, {1.65, 0.035, 6800, 0.97}, {0.38, 0.085, 3200, 0.94}, {0.48, 0.032, 7500, 0.97}};
+        s.steep = 0.85; s.deep = 0.65; s.runnerLen = 0.21; s.plenum = 0.4; s.ductLen = 0.18;
+        s.inLevel = 0.30; s.mechLevel = 0.30; s.chatter = 0.025; s.gearWhine = 0.25;
+        s.block = {{1000, 2200, 4100}};
+        s.mass = 680; s.vmax = 115; s.gears = 4; s.spread = 3.95; s.shiftTime = 0.42; s.grip = 0.55;
+    });
+
+    add("Marine Diesel I6", "120 L turbo six, four-blade ship propeller", [](EngineSpec& s) {
+        s.reductionStart = true; s.coldTurns = 2; s.startFast = 0; s.startFlare = 0; s.startOpen = 1; s.startLoud = 1.8;
+        s.starterGear = 0.35; s.starterDull = 1400;
+        s.diesel = true; s.limiter = Limiter::FuelCut;
+        s.cyl = layout(even(6), {0}, {1.55, 1.20, 0.85, 1.55, 1.20, 0.85});    // 1-5-3-6-2-4, turbo between 3 and 4
+        s.litres = 120; s.boreStroke = 0.78; s.compression = 16; s.idle = 300; s.redline = 900; s.inertia = 160;
+        s.evo = 127; s.evc = 388; s.ivo = 332; s.ivc = 575; s.burnVar = 0.05; s.walls = 0.55;
+        s.headerDia = 0.12;
+        s.exhaust = {{0.65, 0.18, 2200, 0.85}, {3.8, 0.30, 4000, 0.97}, {1.8, 0.65, 1600, 0.93}, {3.2, 0.30, 4000, 0.97}};
+        s.steep = 0.65; s.deep = 1.6; s.exNoise = 0.65; s.airHz = 3600;
+        s.runnerLen = 0.8; s.plenum = 110; s.ductLen = 1.2;
+        s.blown = Blown::Turbo; s.boostBar = 2.2; s.spool = 2.2; s.whistle = 5.5;
+        s.inLevel = 0.22; s.mechLevel = 0.11; s.block = {{320, 780, 1550}};
+        s.propeller = true; s.propGear = 0.25; s.propBlades = 4; s.propLevel = 0.25;
+        s.pedalTime = 0.8;
+    });
+
+    add("3.0 V6 TDI", "3.0 L EA897 common-rail diesel, twin mufflers, 8-speed", [](EngineSpec& s) {
+        s.coldTurns = 1.5; s.startFast = 40; s.startFlare = 0.05; s.startOpen = 1; s.startLoud = 0.95;
+        s.starterGear = 0.6; s.starterDull = 2800; s.fadeCrank = true;
+        s.diesel = true; s.limiter = Limiter::FuelCut; s.commonRail = true;
+        // Split crankpins let the 90-degree V6 fire every 120 degrees, alternating banks.
+        s.cyl = layout(even(6), {0, 1}, {0.30, 0.32, 0.18, 0.20, 0.24, 0.26});
+        s.litres = 2.967; s.boreStroke = 0.908; s.compression = 16; s.idle = 680; s.redline = 4900; s.inertia = 0.29;
+        s.breath = 0.625; s.walls = 0.56; s.evo = 128; s.evc = 370; s.ivo = 350; s.ivc = 578; s.burnVar = 0.025;
+        s.headerDia = 0.037;
+        s.exhaust = {{0.18, 0.048, 1600, 0.81}, {1.85, 0.058, 5000, 0.97}, {0.55, 0.150, 1000, 0.90}, {0.45, 0.056, 5500, 0.97}};
+        s.crossAfter = 0; s.crossMix = 0.25; s.stackSpacing = 0.45; s.steep = 0.38; s.deep = 1.2;
+        s.blown = Blown::Turbo; s.boostBar = 1.8; s.spool = 0.75; s.whistle = 0.70;
+        s.runnerLen = 0.38; s.plenum = 4.5; s.inLevel = 0.17; s.mechLevel = 0.26;
+        s.exNoise = 0.75; s.intakeHiss = 0.5; s.turboHiss = 0.65;
+        s.block = {{720, 1650, 2950}};
+        s.mass = 1850; s.vmax = 260; s.gears = 8; s.spread = 7.1; s.shiftTime = 0.12;    // tops out near 250 km/h in eighth
+        s.grip = 0.95;
+    });
+
+    add("BMW 3.0d Straight-6", "3.0 L M57 / N57 common-rail turbodiesel", [](EngineSpec& s) {
+        s.coldTurns = 1.5; s.startFast = 40; s.startFlare = 0.08; s.startOpen = 1; s.startLoud = 1.1;
+        s.starterGear = 0.65; s.starterDull = 3000; s.fadeCrank = true;
+        s.diesel = true; s.limiter = Limiter::FuelCut; s.commonRail = true;
+        // 1-5-3-6-2-4 into a short cast manifold.
+        s.cyl = layout(even(6), {0}, {0.28, 0.24, 0.20, 0.29, 0.23, 0.19});
+        s.litres = 2.993; s.boreStroke = 0.933; s.compression = 16.5; s.idle = 700; s.redline = 5000; s.inertia = 0.29;
+        s.breath = 0.55; s.friction = 1.1; s.evc = 372; s.ivo = 348; s.ivc = 580; s.burnVar = 0.018;
+        s.headerDia = 0.038;
+        s.exhaust = {{0.18, 0.055, 2400, 0.82}, {1.70, 0.070, 4800, 0.97}, {0.45, 0.135, 1800, 0.86}, {0.55, 0.068, 6000, 0.97}};
+        s.steep = 0.45; s.plenum = 4.5;
+        s.blown = Blown::Turbo; s.boostBar = 1.86; s.spool = 0.65; s.whistle = 0.85;
+        s.inLevel = 0.24; s.mechLevel = 0.24; s.block = {{700, 1600, 3000}};
+        s.exNoise = 0.65; s.intakeHiss = 0.50; s.turboHiss = 0.50;
+        s.mass = 1650; s.vmax = 255; s.gears = 6; s.spread = 3.7; s.shiftTime = 0.24; s.grip = 0.78;
+    });
+
     return list;
 }
 
