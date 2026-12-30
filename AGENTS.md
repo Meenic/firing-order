@@ -9,8 +9,8 @@ Read [README.md](README.md) for what it does and how to build it, and
 
 ## Keep it simple
 
-- All the code is in `firing-order.cpp`, split into 12 numbered sections. New
-  code goes in the section it belongs to.
+- The program is `firing-order.cpp`, split into 12 numbered sections. New code goes in
+  the section it belongs to. Every engine is a file in `engines/`.
 - No third-party libraries and no audio samples. That is the point of the project.
 - It has to build and run on Windows, Linux and macOS.
 - The dashboard fits in 80 x 24 and shows 15 engines per page. Engine names fit up to
@@ -54,9 +54,13 @@ When the dashboard or keys change, run it live and check that it still fits in
 
 ## Adding an engine
 
-- Add it at the end of `makeEngines()`. The owner sorts the list before a release:
-  favourites on page 1, then cars, bikes and the rest. This changes engine numbers.
-- Nothing else needs a change: the README only names a few examples.
+- Add one file to `engines/`. Nothing else needs a change: the build finds it, and the
+  README only names a few examples.
+- The file name is the engine's id: `a-z`, `0-9`, dots and dashes. It never changes after
+  a release, even if the engine gets a new name.
+- New engines come last, sorted by id. The owner sorts them into `order` in
+  `makeEngines()` before a release: favourites on page 1, then cars, bikes and the rest.
+  This changes engine numbers, but not ids.
 
 ## Other people's pull requests
 
@@ -68,10 +72,13 @@ When the dashboard or keys change, run it live and check that it still fits in
 
 Pushing a `v` tag publishes a release straight away, so only the owner does it.
 
-1. Change the version in `CMakeLists.txt` and in `--version` in `firing-order.cpp`.
-2. Merge, and wait for the builds on `main` to pass.
-3. Tag that commit `vX.Y.Z` and push the tag.
-4. Add a sentence or two about what is new above the "Full Changelog" link. Editing
+1. Add the new engines to `order` in `makeEngines()`.
+2. Change the version in `CMakeLists.txt` and in `--version` in `firing-order.cpp`.
+3. Merge, and wait for the builds on `main` to pass.
+4. Tag that commit `vX.Y.Z` and push the tag.
+5. Add a sentence or two about what is new above the "Full Changelog" link. Editing
    the notes replaces all of the text, so keep the link.
+
+The release also gets `firing-order.cpp` as one file, made by `single-file.cmake`.
 
 The demo video in the README is a GitHub upload, not a file in the repository.
