@@ -431,7 +431,7 @@ public:
         // Dipole pressure grows as v^2.5 before bandwidth growth. Ease off at racing speeds.
         const double v = vel * (3.6 / 100);
         const double pressure = v * v * std::sqrt(v);
-        const double level = 0.08 * still * gust * pressure * std::sqrt(body.area / (1 + 0.02 * pressure * pressure));
+        const double level = 0.055 * still * gust * pressure * std::sqrt(body.area / (1 + 0.03 * pressure * pressure));
         const double bandwidth = 0.5 + 0.5 * v;
         const double tone = bandwidth * 0.12 / body.diameter;
         const double corner = lpCoef(240 * tone, RATE), edge = lpCoef(1500 * tone, RATE);
@@ -441,19 +441,19 @@ public:
         vortex.bandpass(0.20 * vel / body.diameter, 2.6, RATE);
         const double shed = vortex.run(airRng.bi());
         const double thump = body.buffet * buffet.run(airRng.bi());
-        const double shared = (exposed ? 1.65 : 1) * (thump + 0.65 * shed);
+        const double shared = (exposed ? 1.35 : 1) * (thump + 0.55 * shed);
         const double core = airRng.bi();
         auto ear = [&](Air& a, double pan) {
             // Large eddies span both ears. The small ones decorrelate above the crossover.
             const double side = airRng.bi();
             const double x = core + a.split.hp(side - core);
             a.roof.a = corner; a.edge.a = edge; a.ripple.a = ripple;
-            const double rush = a.roof.lp(a.edge.lp(x)) + (exposed ? 0.24 : 0.11) * a.ripple.lp(a.high.hp(side));
+            const double rush = a.roof.lp(a.edge.lp(x)) + (exposed ? 0.20 : 0.10) * a.ripple.lp(a.high.hp(side));
             const double wave = a.cut.hp(rush + shared);
             const double gain = level * (1 + pan);
             if (mic == static_cast<int>(Mic::EngineBay)) return gain * 0.42 * a.grille.lp(wave);
             if (cabin && !exposed) return gain * 0.58 * a.glass.run(wave);
-            return gain * (exposed ? 1.35 : 1) * wave;
+            return gain * (exposed ? 1.15 : 1) * wave;
         };
         left = ear(flow[0], -yaw); right = ear(flow[1], yaw);
     }
@@ -2579,7 +2579,7 @@ class Studio {
     } scene, hissPath;
 
     struct Roadside {
-        static constexpr double offset = 4.5, start = -45, end = 75, overlap = 15;  // metres
+        static constexpr double offset = 10.0, start = -90, end = 150, overlap = 50;  // metres
         static constexpr double spacing = 2 * end - overlap;
         static constexpr double samplesPerMetre = RATE / 343.0;
         Delay sound;
@@ -2591,8 +2591,8 @@ class Studio {
 
         Roadside() {
             sound.init(std::hypot(end, offset) * samplesPerMetre);
-            wakeHp.set(35, RATE); wakeLp.lowpass(360, 0.7, RATE);
-            for (auto& f : wash) f.set(1900, RATE);
+            wakeHp.set(35, RATE); wakeLp.lowpass(320, 0.7, RATE);
+            for (auto& f : wash) f.set(1600, RATE);
         }
         void reset() {
             if (!sound.w) return;
@@ -2603,39 +2603,41 @@ class Studio {
             wakeHp.z = wakeLp.z1 = wakeLp.z2 = wash[0].z = wash[1].z = 0;
         }
         void wake(double speed, double area, double& L, double& R) {
-            if (area <= 0 || speed <= 0 || x <= 1 || x >= 22) return;
-            // The slipstream reaches the stationary mic behind the car, then disperses.
-            const double lag = (x - 1) / (0.13 * speed) - 1;
-            const double pulse = smooth01(lag + 1) * smooth01((22 - x) / 5) / (1 + lag * lag);
-            const double level = 0.0045 * area * speed * speed / (offset * offset) * pulse;
-            const double pan = 0.60 * clampd(lag, -1, 1);
+            if (area <= 0 || speed <= 0 || x <= 2 || x >= 42) return;
+            // The slipstream arrives behind the car, then disperses smoothly.
+            const double lag = (x - 2) / (0.18 * speed) - 1;
+            const double pulse = smooth01(lag + 1) * smooth01((42 - x) / 14) / (1 + lag * lag);
+            const double v2 = speed * speed / (1 + (speed / 65) * (speed / 65));
+            const double level = 0.020 * std::sqrt(area) * v2 / (offset * offset) * pulse;
+            const double pan = 0.35 * clampd(lag, -1, 1);
             const double blast = wakeLp.run(wakeHp.hp(turbulence.bi()));
-            L += level * (1 - pan) * (blast + 0.10 * pulse * wash[0].lp(turbulence.bi()));
-            R += level * (1 + pan) * (blast + 0.10 * pulse * wash[1].lp(turbulence.bi()));
+            L += level * (1 - pan) * (blast + 0.08 * pulse * wash[0].lp(turbulence.bi()));
+            R += level * (1 + pan) * (blast + 0.08 * pulse * wash[1].lp(turbulence.bi()));
         }
         void run(double speed, double area, double& L, double& R) {
             const double source = 0.5 * (L + R);
             L = R = 0;
             auto hear = [&](double along, double level, OnePole& filter) {
                 const double r = std::sqrt(along * along + offset * offset);
-                filter.set(18000 / (1 + 0.03 * (r - offset)), RATE);
-                const double sample = filter.lp(sound.read(r * samplesPerMetre)) * level * offset / r;
-                const double pan = (2 / PI) * std::atan2(along, offset);
+                filter.set(18000 / (1 + 0.025 * (r - offset)), RATE);
+                // Smooth fade to zero near the ends of the pass so approaches never pop in or cut out.
+                const double edge = smooth01((end - std::fabs(along)) / overlap);
+                const double sample = filter.lp(sound.read(r * samplesPerMetre)) * level * edge * offset / r;
+                // Keep natural open-air interaural bleed so neither ear ever goes abruptly silent.
+                const double pan = 0.62 * (along / r);
                 L += sample * std::sqrt(0.5 * (1 - pan));
                 R += sample * std::sqrt(0.5 * (1 + pan));
             };
 
             // Blend from a nearby idle without sweeping the delay as the car pulls away.
             const double moving = smooth01((speed - 0.15) / 2);
-            if (moving < 1) hear(-12, 1 - moving, idleAir);
+            if (moving < 1) hear(-14, 1 - moving, idleAir);
             if (moving == 0) x = start;
             else {
                 x += speed / RATE;
                 if (x >= end) { x -= spacing; air = nextAir; }
-                // The next approach overlaps the last few metres of the outgoing pass.
-                const double mix = smooth01((x - (end - overlap)) / overlap);
-                hear(x, moving * (1 - mix), air);
-                if (mix > 0) hear(x - spacing, moving * mix, nextAir);
+                hear(x, moving, air);
+                if (x > end - overlap) hear(x - spacing, moving, nextAir);
             }
             sound.write(source);
             wake(speed, area, L, R);
