@@ -694,7 +694,7 @@ private:
 
         for (int i = 0; i < 3; ++i) res[i].bandpass(spec.block[i], i == 0 ? 2.2 : 3.0, SR);
         if (spec.pumpInjector) { head.bandpass(690, 1.1, SR); needle.bandpass(2150, 1.4, SR); }
-        else if (spec.commonRail) { head.bandpass(580, 1.15, SR); needle.bandpass(1750, 1.4, SR); }
+        else if (spec.commonRail) { head.bandpass(880, 1.3, SR); needle.bandpass(1880, 1.6, SR); }
         grit.s ^= static_cast<uint32_t>(spec.redline * 977 + spec.litres * 1e5);       // no two starters share their noise
         kick = spec.reductionStart && spec.kind == Kind::TwoStroke;
         if (spec.starterDull > 0) dullLp.set(spec.starterDull);
@@ -1115,11 +1115,11 @@ private:
                 if (c.lastPh < 8 && ph >= 8 && c.Q > 0 && c.burning)
                     seat += running * (0.6 + 0.8 * thr) * (1 + 0.25 * camNoise.bi());
             } else {
-                // Pilot ignition and main burn: softer and warmer than a pump injector.
-                if (c.lastPh < -12 && ph >= -12)
-                    cam += running * c.trim * (0.70 + 0.25 * camNoise.bi());
-                if (c.lastPh < 6 && ph >= 6 && c.Q > 0 && c.burning)
-                    seat += running * (0.45 + 0.60 * thr) * (1 + 0.20 * camNoise.bi());
+                // Pilot ignition and main burn: crisp, even common-rail tick without PD hammer.
+                if (c.lastPh < -11 && ph >= -11)
+                    cam += running * c.trim * (0.65 + 0.25 * camNoise.bi());
+                if (c.lastPh < 5 && ph >= 5 && c.Q > 0 && c.burning)
+                    seat += running * (0.75 + 0.45 * thr) * (1 + 0.15 * camNoise.bi());
             }
         }
         valveTicks(c, a);
@@ -1260,7 +1260,7 @@ private:
         calm += (least + (1 - least) * load * load - calm) * DT / 0.15;
         rush = load + ease * (calm - load);
         if (spec.pumpInjector && !muteExtras) rush += running * (0.09 + 0.59 * pull - rush);
-        else if (spec.commonRail && !muteExtras) rush += running * (0.06 + 0.48 * pull - rush);
+        else if (spec.commonRail && !muteExtras) rush += running * (0.08 + 0.82 * pull - rush);
         air += ((catchT > 0 ? 0.3 : 1) - air) * DT * 20;                         // only a little air moves before the first burn
         rush *= air;
         const double bright = exDull + (exBright - exDull) * rush;
@@ -1515,15 +1515,15 @@ private:
             mech += (0.45 + 0.80 * speed + 0.25 * turbo) * (2.5 * rattle + 1.16 * tap) * fired;
         } else if (spec.commonRail) {
             const double gap = 30 / std::max(rpm(), 300.0);
-            const double brief = std::min(1.0, 0.27 * gap / 0.006);
-            cam -= cam * DT / (0.006 * brief);
-            seat -= seat * DT / (0.0014 * std::sqrt(brief));
+            const double brief = std::min(1.0, 0.25 * gap / 0.0045);
+            cam -= cam * DT / (0.0045 * brief);
+            seat -= seat * DT / (0.0012 * std::sqrt(brief));
             const double rattle = head.run(camNoise.bi() * cam);
             const double tap = needle.run(camNoise.bi() * seat);
             const double speed = rpm() / spec.redline;
             mech *= 1 - running * (0.45 + 0.30 * turbo);
-            const double fired = startT >= 0 ? 1 + 3.5 * std::exp(-startT / 0.32) : 1;
-            mech += (0.38 + 0.55 * speed + 0.20 * turbo) * (1.75 * rattle + 0.72 * tap) * fired;
+            const double fired = startT >= 0 ? 1 + 1.4 * std::exp(-startT / 0.25) : 1;
+            mech += (0.40 + 0.25 * speed + 0.12 * thrLP) * (0.95 * rattle + 1.35 * tap) * fired;
         }
 
         if (spec.chatter > 0) {                                             // chain, clutch and gears: many small loose hits per turn
@@ -2328,19 +2328,19 @@ static std::vector<double> even(int n, double cycle = 720) {
     });
 
     add("2.0 HDi", "2.0 L 107 hp common-rail diesel, Peugeot 807 MPV", [](EngineSpec& s) {
-        s.reductionStart = true; s.coldTurns = 2.1; s.startFast = 55; s.startFlare = 0.08; s.startOpen = 1; s.startLoud = 1.35;
-        s.starterDull = 2800;
+        s.reductionStart = true; s.coldTurns = 1.5; s.startFast = 40; s.startFlare = 0.05; s.startOpen = 1; s.startLoud = 1.0;
+        s.starterGear = 0.65; s.starterDull = 3200; s.fadeCrank = true;
         s.diesel = true; s.commonRail = true;
         s.cyl = layout(even(4), {0}, {0.25, 0.21, 0.22, 0.26});    // fires 1-3-4-2 into a short cast manifold
-        s.litres = 1.997; s.boreStroke = 0.966; s.compression = 17.6; s.rodRatio = 1.65; s.idle = 800; s.redline = 4500; s.inertia = 0.20;
-        s.breath = 0.78; s.friction = 1.10; s.evo = 128; s.evc = 372; s.ivo = 348; s.ivc = 580; s.burnVar = 0.04; s.topVar = 0.45;
+        s.litres = 1.997; s.boreStroke = 0.966; s.compression = 17.6; s.rodRatio = 1.65; s.idle = 800; s.redline = 4500; s.inertia = 0.17;
+        s.breath = 0.78; s.friction = 1.10; s.evo = 128; s.evc = 372; s.ivo = 348; s.ivc = 580; s.burnVar = 0.035; s.topVar = 0.45;
         s.headerDia = 0.036;
-        s.exhaust = {{0.16, 0.045, 2300, 0.82}, {2.0, 0.055, 4800, 0.97}, {0.55, 0.175, 2000, 0.92}, {0.65, 0.054, 5200, 0.97}};
-        s.steep = 0.68; s.blown = Blown::Turbo; s.boostBar = 0.90; s.spool = 0.95; s.whistle = 0.55;
-        s.inLevel = 0.28; s.mechLevel = 0.45;
-        s.exNoise = 0.45; s.intakeHiss = 0.45; s.turboHiss = 0.45;
+        s.exhaust = {{0.16, 0.045, 2200, 0.80}, {2.0, 0.055, 5200, 0.97}, {0.55, 0.180, 1750, 0.91}, {0.65, 0.054, 6500, 0.97}};
+        s.steep = 0.42; s.airHz = 10500; s.blown = Blown::Turbo; s.boostBar = 0.90; s.spool = 0.90; s.whistle = 0.80;
+        s.inLevel = 0.28; s.mechLevel = 0.38;
+        s.exNoise = 0.90; s.idleHiss = 0.45; s.intakeHiss = 0.55; s.turboHiss = 0.75;
         s.mass = 1710; s.vmax = 185; s.gears = 5; s.spread = 4.6; s.shiftTime = 0.32;    // 5-speed MPV: tops out near 174 km/h
-        s.block = {{740, 1600, 3000}};
+        s.block = {{780, 1850, 3200}};
         s.grip = 0.60; s.pedalTime = 0.24;         // front-wheel drive MPV
     });
 
