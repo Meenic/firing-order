@@ -230,6 +230,8 @@ enum class Kind  { FourStroke, TwoStroke, Rotary };
 enum class Blown { None, Turbo, Roots };
 enum class Valve { None, BlowOff, Flutter };
 enum class Limiter { SparkCut, FuelCut, HardCut };
+enum class Aero { Auto, Coupe, Sedan, Bluff, OpenCockpit, Bike };
+enum class Mic { Outside = 0, EngineBay = 1, Cabin = 2, DriveBy = 3 };
 
 struct CylSpec  { double fireDeg; int bank; double headerLen; int header; }; // header -1 = its own
 struct PipeSpec { double len, dia, lossHz, gain; };                          // metres, metres, Hz, 0..1
@@ -311,6 +313,7 @@ struct EngineSpec {
     double propGear = 1.0; int propBlades = 3; double propLevel = 0.5;
     bool   autoBlip = false;                     // sport downshifts: blip only with the clutch open
     Limiter limiter = Limiter::SparkCut;
+    Aero   aero = Aero::Auto;                    // infer the body from mass and top speed
 };
 
 // =============================================================================
@@ -334,6 +337,7 @@ public:
         for (Rng* r : {&rng, &camNoise, &grit, &plates, &airRng}) r->s *= 2 * seed + 1;    // odd, so never 0
         build();
         if (calibrate) calibrateLevels();
+        body = aeroProfile();
     }
 
     // ---- controls ------------------------------------------------------------
@@ -410,35 +414,54 @@ public:
     }
     double rpm() const { return omega * 60 / (2 * PI); }
 
-    // Stereo wind at the output rate. The two ears share the low frequencies.
+    double dragArea() const { return body.area; }   // CdA in m², zero for the plain mix and propellers
+
+    // Pressure fluctuations at a moving microphone, at the output rate.
     void airflow(int mic, double& left, double& right) {
-        if (vel <= 0 || still <= 0) { left = right = 0; return; }
+        if (vel <= 0 || still <= 0 || body.area <= 0 || mic == static_cast<int>(Mic::DriveBy)) {
+            left = right = 0; return;
+        }
+        const bool cabin = mic == static_cast<int>(Mic::Cabin);
+        const bool exposed = cabin && body.open;
         const double slow = 440 * drift[1].lp(drift[0].lp(airRng.bi()));
-        const double fast = 175 * buffet[1].lp(buffet[0].lp(airRng.bi()));
-        const double gust = clampd(1 + 0.087 * slow + 0.032 * fast, 0.55, 1.55);
-        const double speed = vel * (3.6 / 130);     // 1 at 130 km/h
-        const double v = speed * (0.7 + 0.3 * gust);
-        const double level = 0.174 * still * gust * v * v * (2 * v / (1 + v * v));
-        const double tone = (mic == 2 ? 0.74 : mic == 1 ? 0.94 : 1.32) * (0.55 + 0.45 * v);
+        const double fast = 175 * gusts[1].lp(gusts[0].lp(airRng.bi()));
+        const double gust = clampd(1 + 0.09 * slow + (exposed ? 0.10 : 0.05) * fast, 0.55, 1.55);
+        const double yaw = clampd(45 * crosswind[1].lp(crosswind[0].lp(airRng.bi())), -0.3, 0.3);
+
+        // Dipole pressure grows as v^2.5 before bandwidth growth. Ease off at racing speeds.
+        const double v = vel * (3.6 / 100);
+        const double pressure = v * v * std::sqrt(v);
+        const double level = 0.08 * still * gust * pressure * std::sqrt(body.area / (1 + 0.02 * pressure * pressure));
+        const double bandwidth = 0.5 + 0.5 * v;
+        const double tone = bandwidth * 0.12 / body.diameter;
+        const double corner = lpCoef(240 * tone, RATE), edge = lpCoef(1500 * tone, RATE);
+        const double ripple = lpCoef(1650 * bandwidth, RATE);
+
+        // Broadband shedding off the mirror or visor, Strouhal number 0.20.
+        vortex.bandpass(0.20 * vel / body.diameter, 2.6, RATE);
+        const double shed = vortex.run(airRng.bi());
+        const double thump = body.buffet * buffet.run(airRng.bi());
+        const double shared = (exposed ? 1.65 : 1) * (thump + 0.65 * shed);
         const double core = airRng.bi();
-        auto ear = [&](Air& a) {
+        auto ear = [&](Air& a, double pan) {
+            // Large eddies span both ears. The small ones decorrelate above the crossover.
             const double side = airRng.bi();
-            const double motion = clampd(1 + 34 * a.sway.lp(airRng.bi()), 0.55, 1.55);
             const double x = core + a.split.hp(side - core);
-            a.roof.a = (2 * PI / RATE) * 125 * tone;
-            a.glass.a = (2 * PI / RATE) * 410 * tone;
-            const double pressure = a.glass.lp(a.roof.lp(a.cut.hp(x)));
-            const double ripple = a.edge2.lp(a.edge1.lp(a.high.hp(side)));
-            return pressure + 0.10 * (mic == 2 ? 0.45 : 1) * tone * motion * ripple;
+            a.roof.a = corner; a.edge.a = edge; a.ripple.a = ripple;
+            const double rush = a.roof.lp(a.edge.lp(x)) + (exposed ? 0.24 : 0.11) * a.ripple.lp(a.high.hp(side));
+            const double wave = a.cut.hp(rush + shared);
+            const double gain = level * (1 + pan);
+            if (mic == static_cast<int>(Mic::EngineBay)) return gain * 0.42 * a.grille.lp(wave);
+            if (cabin && !exposed) return gain * 0.58 * a.glass.run(wave);
+            return gain * (exposed ? 1.35 : 1) * wave;
         };
-        const double g = level * (mic == 2 ? 1.07 : mic == 1 ? 0.42 : 0.80);
-        left = g * ear(flow[0]); right = g * ear(flow[1]);
+        left = ear(flow[0], -yaw); right = ear(flow[1], yaw);
     }
 
     double hissDelta[3]{};      // microphone correction: exhaust L/R and intake
     double hissBlend = 0;
     double road = 0;             // tyres and wind, a fifth microphone signal written by step()
-    double wind = 0;             // wind in road, used for the recorder's level detector
+    double wind = 0;             // mono wind in road, replaced by Studio for road vehicles
     bool   inCabin = false;      // set by the microphone: inside a car the hiss stays steady at any load
 
     // One simulation step. Fills the exhaust (stereo), intake and mechanical signals.
@@ -565,8 +588,10 @@ private:
 
     Rng rng;
     Rng airRng{0xb5438f91u};
-    struct Air { OnePole split, cut, roof, glass, high, edge1, edge2, sway; } flow[2];
-    OnePole drift[2], buffet[2];
+    struct Body { double area, diameter, buffet; bool open; } body{};
+    struct Air { OnePole split, cut, roof, edge, high, ripple, grille; Biquad glass; } flow[2];
+    OnePole drift[2], gusts[2], crosswind[2];
+    Biquad vortex, buffet;
     Rng camNoise{0x94ac3721u}, grit, plates{0x5bd1e995u};
     double cam = 0, seat = 0;                     // injector knock: cam load, needle closing
     Biquad head, needle;
@@ -718,10 +743,12 @@ private:
         kOpen = lpCoef(25); kClose = lpCoef(spec.shiftTime < 0.1 ? 18 : 11);
         bovLp.set(5200); bovHp.set(900); propLp.set(700); propHp.set(60); whLp.set(9000);
         for (auto& f : drift) f.set(0.48, RATE);
-        for (auto& f : buffet) f.set(3, RATE);
+        for (auto& f : gusts) f.set(3, RATE);
+        for (auto& f : crosswind) f.set(0.35, RATE);
+        buffet.lowpass(105, 0.7, RATE);
         for (auto& a : flow) {
-            a.split.set(490, RATE); a.cut.set(38, RATE); a.sway.set(1.6, RATE);
-            a.high.set(350, RATE); a.edge1.set(710, RATE); a.edge2.set(1500, RATE);
+            a.split.set(340, RATE); a.cut.set(28, RATE); a.high.set(650, RATE);
+            a.grille.set(480, RATE); a.glass.lowpass(320, 0.65, RATE);
         }
         roadLp.set(260); windLp.set(900); windHp.set(250); scrubLp.set(2600);
         sway.set(2.5); soft.set(2600); wet.set(3500); cheeks.bandpass(250, 1.1, SR);
@@ -763,6 +790,28 @@ private:
         dragK = std::max(0.2 * peakTorque * gTop, pull * 0.94 * gTop - 0.12 * spec.mass) / (top * top);
     }
     bool muteExtras = false;
+
+    Body aeroProfile() const {
+        if (plain || spec.propeller) return {};
+        const bool heavy = spec.mass > 4000;
+        Aero shape = spec.aero;
+        if (shape == Aero::Auto) {
+            if (spec.mass < 450) shape = Aero::Bike;
+            else if (heavy) shape = Aero::Bluff;
+            else shape = spec.vmax >= 280 ? Aero::Coupe : Aero::Sedan;
+        }
+        // dragK = 0.5 * air density * CdA. The dyno fits top speed, so bound CdA by body type.
+        auto area = [&](double nominal) {
+            return dragK > 0 ? clampd(dragK / 0.60, 0.85 * nominal, 1.15 * nominal) : nominal;
+        };
+        // Drag area (m²), shedding diameter (m), buffet strength, exposed driver.
+        if (shape == Aero::Bike)        return {area(0.44), 0.085, 0.65, true};
+        if (shape == Aero::OpenCockpit) return {area(1.40), 0.100, 1.35, true};
+        if (shape == Aero::Bluff && heavy) return {area(6.0), 0.220, 2.10, false};
+        if (shape == Aero::Bluff)       return {area(1.00), 0.150, 1.45, false};
+        if (shape == Aero::Coupe)       return {area(0.58), 0.110, 0.45, false};
+        return {area(0.72), 0.120, 0.70, false};
+    }
 
     // ---- geometry ------------------------------------------------------------
     double volume(double deg) const {
@@ -1901,6 +1950,7 @@ static std::vector<double> even(int n, double cycle = 720) {
     });
 
     add("Grand Prix V10", "3.0 L race engine, 18,500 rpm", [](EngineSpec& s) {
+        s.aero = Aero::OpenCockpit;
         s.reductionStart = true; s.startLoud = 4.8; s.caseLevel = 0.25;
         s.cyl = layout(even(10), {0, 1}, {0.420, 0.421, 0.422, 0.419, 0.420, 0.422, 0.421, 0.419, 0.422, 0.420});
         s.litres = 3.0; s.boreStroke = 2.3; s.compression = 13; s.rodRatio = 2.6; s.idle = 4200; s.redline = 18500; s.inertia = 0.036;
@@ -2220,6 +2270,7 @@ static std::vector<double> even(int n, double cycle = 720) {
     });
 
     add("VW Type 1 Flat-four", "1.6 L air-cooled bus engine, putters and clatters", [](EngineSpec& s) {
+        s.aero = Aero::Bluff;
         s.reductionStart = true; s.startFast = 250; s.startOpen = 1;
         s.caseLevel = 0.15; s.starterDecay = 20; s.startLoud = 1.1;
         // Fires 1-4-3-2. The front cylinders (1, 3) reach the muffler through the heat exchangers, the rear ones directly.
@@ -2383,6 +2434,7 @@ static std::vector<double> even(int n, double cycle = 720) {
     });
 
     add("2.0 HDi", "2.0 L 107 hp common-rail diesel, Peugeot 807 MPV", [](EngineSpec& s) {
+        s.aero = Aero::Bluff;
         s.reductionStart = true; s.coldTurns = 1.5; s.startFast = 40; s.startFlare = 0.05; s.startOpen = 1; s.startLoud = 1.0;
         s.starterGear = 0.65; s.starterDull = 3200; s.fadeCrank = true;
         s.diesel = true; s.limiter = Limiter::FuelCut; s.commonRail = true;
@@ -2419,6 +2471,7 @@ static std::vector<double> even(int n, double cycle = 720) {
     });
 
     add("Citroen 2CV Flat-2", "602 cc air-cooled M28/1 flat-twin, one putt per turn", [](EngineSpec& s) {
+        s.aero = Aero::Bluff;
         s.startFast = 250; s.startOpen = 1; s.caseLevel = 0.15; s.starterDecay = 20; s.startLoud = 1.1;
         s.cyl = layout({0, 360}, {0, 0}, {0.58, 0.62});
         s.litres = 0.602; s.boreStroke = 1.057; s.compression = 8.5; s.idle = 850; s.redline = 6000; s.inertia = 0.08;
@@ -2493,7 +2546,6 @@ static std::vector<double> even(int n, double cycle = 720) {
 //  6. MICROPHONES, SPACE AND MASTERING
 // =============================================================================
 
-enum class Mic { Outside = 0, EngineBay = 1, Cabin = 2, DriveBy = 3 };
 [[maybe_unused]] static const char* micName(int m) {
     if (m == static_cast<int>(Mic::DriveBy)) return "Drive-by";
     return m == 0 ? "Outside" : m == 1 ? "Engine bay" : "Cabin";
@@ -2524,7 +2576,7 @@ class Studio {
             L += wet * (f[0] + f[2] - f[3]) * 1.4; R += wet * (f[1] + f[3] - f[2]) * 1.4;
             L = dcOut[0].hp(L); R = dcOut[1].hp(R);
         }
-    } scene, airPath, hissPath;
+    } scene, hissPath;
 
     struct Roadside {
         static constexpr double offset = 4.5, start = -45, end = 75, overlap = 15;  // metres
@@ -2532,17 +2584,36 @@ class Studio {
         static constexpr double samplesPerMetre = RATE / 343.0;
         Delay sound;
         OnePole air, nextAir, idleAir;
+        Rng turbulence{0x7ad981c3u};
+        OnePole wakeHp, wash[2];
+        Biquad wakeLp;
         double x = start;
 
-        Roadside() { sound.init(std::hypot(end, offset) * samplesPerMetre); }
+        Roadside() {
+            sound.init(std::hypot(end, offset) * samplesPerMetre);
+            wakeHp.set(35, RATE); wakeLp.lowpass(360, 0.7, RATE);
+            for (auto& f : wash) f.set(1900, RATE);
+        }
         void reset() {
             if (!sound.w) return;
             std::fill(sound.buf.begin(), sound.buf.end(), 0.0f);
             sound.w = 0;
             x = start;
             air = nextAir = idleAir = {};
+            wakeHp.z = wakeLp.z1 = wakeLp.z2 = wash[0].z = wash[1].z = 0;
         }
-        void run(double speed, double& L, double& R) {
+        void wake(double speed, double area, double& L, double& R) {
+            if (area <= 0 || speed <= 0 || x <= 1 || x >= 22) return;
+            // The slipstream reaches the stationary mic behind the car, then disperses.
+            const double lag = (x - 1) / (0.13 * speed) - 1;
+            const double pulse = smooth01(lag + 1) * smooth01((22 - x) / 5) / (1 + lag * lag);
+            const double level = 0.0045 * area * speed * speed / (offset * offset) * pulse;
+            const double pan = 0.60 * clampd(lag, -1, 1);
+            const double blast = wakeLp.run(wakeHp.hp(turbulence.bi()));
+            L += level * (1 - pan) * (blast + 0.10 * pulse * wash[0].lp(turbulence.bi()));
+            R += level * (1 + pan) * (blast + 0.10 * pulse * wash[1].lp(turbulence.bi()));
+        }
+        void run(double speed, double area, double& L, double& R) {
             const double source = 0.5 * (L + R);
             L = R = 0;
             auto hear = [&](double along, double level, OnePole& filter) {
@@ -2567,6 +2638,7 @@ class Studio {
                 if (mix > 0) hear(x - spacing, moving * mix, nextAir);
             }
             sound.write(source);
+            wake(speed, area, L, R);
         }
     } roadside;
 
@@ -2603,19 +2675,21 @@ public:
         const double master = volume.load(), power = -0.55 * levelControl.load();
         const double vol = driveBy ? 1 : master;
         const double roadLevel = m == 0 ? 0.6 : m == 1 ? 0.3 : 0.8;
-        const bool stereoWind = !e.spec.plain && !e.spec.propeller && !e.spec.flap;
+        const double area = e.dragArea();
         e.inCabin = m == static_cast<int>(Mic::Cabin);
         for (int n = 0; n < frames; ++n) {
             for (int k = 0; k < 2; ++k) {
                 double a, b, c, d; e.step(a, b, c, d);
-                hist[0][pos] = a; hist[1][pos] = b; hist[2][pos] = c; hist[3][pos] = d; hist[4][pos] = e.road; hist[5][pos] = e.wind;
-                for (int i = 0; i < 3; ++i) hist[6 + i][pos] = e.hissDelta[i];
+                hist[0][pos] = a; hist[1][pos] = b; hist[2][pos] = c; hist[3][pos] = d;
+                // Remove mono wind before reflections, level detection and Doppler.
+                hist[4][pos] = area > 0 ? e.road - e.wind : e.road;
+                for (int i = 0; i < 3; ++i) hist[5 + i][pos] = e.hissDelta[i];
                 pos = (pos + 1) % TAPS;
             }
-            double s[9]{};
+            double s[8]{};
             for (int i = 0; i < TAPS; ++i) {
                 int j = pos + i; if (j >= TAPS) j -= TAPS;
-                for (int q = 0; q < 9; ++q) s[q] += fir[i] * hist[q][j];
+                for (int q = 0; q < 8; ++q) s[q] += fir[i] * hist[q][j];
             }
             double L, R, wet;
             if (m == 0)      { L = s[0] + 0.55 * s[2] + 0.8 * s[3]; R = s[1] + 0.55 * s[2] + 0.8 * s[3]; L += roadLevel * s[4]; R += roadLevel * s[4]; wet = 0.16; }
@@ -2626,8 +2700,6 @@ public:
                 wet = 0.05;
             }
             scene.run(L, R, m, wet);
-            double wl = roadLevel * s[5], wr = wl;
-            airPath.run(wl, wr, m, wet);
 
             // A recorder's level control: idle stays audible, full throttle does not clip.
             const double pk = 0.5 * (L * L + R * R);
@@ -2640,24 +2712,23 @@ public:
             const double ramp = fade0 + (fade1 - fade0) * n / frames;
             const double fade = driveBy ? lift : ramp * lift;
             L *= gain * vol * fade * 1.15; R *= gain * vol * fade * 1.15;
-            // Replace only the wind after level control, including its reflections.
-            if (stereoWind) {
+            if (area > 0 && !driveBy) {
                 double l, r; e.airflow(m, l, r);
-                L += (l - gain * wl) * vol * fade * 1.15;
-                R += (r - gain * wr) * vol * fade * 1.15;
+                L += l * vol * fade * 1.15;
+                R += r * vol * fade * 1.15;
             }
             // Match the microphone and room without changing the recorder gain.
-            for (int i = 6; i < 8; ++i) {
-                if (m == 1) s[i] = 0.45 * hissEx[i - 6].run(s[i]);
-                if (m == 2) s[i] = 0.85 * hissWall[i - 6].run(s[i]) + 0.05 * s[i];
+            for (int i = 5; i < 7; ++i) {
+                if (m == 1) s[i] = 0.45 * hissEx[i - 5].run(s[i]);
+                if (m == 2) s[i] = 0.85 * hissWall[i - 5].run(s[i]) + 0.05 * s[i];
             }
-            const double inlet = m == 0 ? 0.55 * s[8] : m == 1 ? 1.5 * s[8] : 1.2 * hissIn.run(s[8]) + 0.1 * s[8];
-            double dl = s[6] + inlet, dr = s[7] + inlet;
+            const double inlet = m == 0 ? 0.55 * s[7] : m == 1 ? 1.5 * s[7] : 1.2 * hissIn.run(s[7]) + 0.1 * s[7];
+            double dl = s[5] + inlet, dr = s[6] + inlet;
             hissPath.run(dl, dr, m, wet);
             const double amount = gain * vol * fade * 1.15 * smooth01(e.hissBlend);
             L += dl * amount; R += dr * amount;
             if (driveBy) {
-                roadside.run(e.telemetry().kmh / 3.6, L, R);
+                roadside.run(e.telemetry().kmh / 3.6, area, L, R);
                 L *= master * ramp; R *= master * ramp;    // fade the sound arriving at the mic
             }
             out[2 * n]     = static_cast<float>(limit(L));
@@ -2667,7 +2738,7 @@ public:
 
 private:
     static constexpr int TAPS = 47;
-    double fir[TAPS]{}, hist[9][TAPS]{};
+    double fir[TAPS]{}, hist[8][TAPS]{};
     int pos = 0;
     Biquad wall[2], exLp[2], inLp, meLp;
     Biquad hissWall[2], hissEx[2], hissIn;
