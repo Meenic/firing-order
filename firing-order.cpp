@@ -254,6 +254,7 @@ struct EngineSpec {
     double hissBack = 1.5;                       // seconds until that hiss is back in full
     double startFast = 500, startFlare = 0.20;   // extra rpm when cold, flare in multiples of idle
     bool   pumpInjector = false;                 // the camshaft drives the injectors, so they knock
+    bool   commonRail = false;                   // pilot and main diesel injection: warmer, rounder clatter
     std::vector<CylSpec> cyl;
 
     double litres = 2, boreStroke = 1.0, compression = 10.5, rodRatio = 1.7;
@@ -449,7 +450,7 @@ public:
             else                              stepFourStroke(c, dTheta, torque, knock, runnerFlow);
         }
 
-        if (spec.pumpInjector) running += (((starter > 0 && startT <= 0) || catchT > 0 ? 0.0 : 1.0) - running) * DT * 60;
+        if (spec.pumpInjector || spec.commonRail) running += (((starter > 0 && startT <= 0) || catchT > 0 ? 0.0 : 1.0) - running) * DT * 60;
         stepIntake(runnerFlow, in);
         stepExhaust(exL, exR);
         if (spec.flap) exL = exR = flapSound();
@@ -693,6 +694,7 @@ private:
 
         for (int i = 0; i < 3; ++i) res[i].bandpass(spec.block[i], i == 0 ? 2.2 : 3.0, SR);
         if (spec.pumpInjector) { head.bandpass(690, 1.1, SR); needle.bandpass(2150, 1.4, SR); }
+        else if (spec.commonRail) { head.bandpass(580, 1.15, SR); needle.bandpass(1750, 1.4, SR); }
         grit.s ^= static_cast<uint32_t>(spec.redline * 977 + spec.litres * 1e5);       // no two starters share their noise
         kick = spec.reductionStart && spec.kind == Kind::TwoStroke;
         if (spec.starterDull > 0) dullLp.set(spec.starterDull);
@@ -1105,12 +1107,20 @@ private:
         const double a = sh * norm;                                      // 0..720, 0 = firing TDC
         const double ph = a > 360 ? a - 720 : a;
         if (c.lastPh < -75 && ph >= -75) armCombustion(c);
-        if (spec.pumpInjector && running > 0 && !muteExtras) {
-            // Injector follower load, then needle closure.
-            if (c.lastPh < -14 && ph >= -14)
-                cam += running * c.trim * (0.8 + 0.3 * camNoise.bi());
-            if (c.lastPh < 8 && ph >= 8 && c.Q > 0 && c.burning)
-                seat += running * (0.6 + 0.8 * thr) * (1 + 0.25 * camNoise.bi());
+        if ((spec.pumpInjector || spec.commonRail) && running > 0 && !muteExtras) {
+            if (spec.pumpInjector) {
+                // Injector follower load, then needle closure.
+                if (c.lastPh < -14 && ph >= -14)
+                    cam += running * c.trim * (0.8 + 0.3 * camNoise.bi());
+                if (c.lastPh < 8 && ph >= 8 && c.Q > 0 && c.burning)
+                    seat += running * (0.6 + 0.8 * thr) * (1 + 0.25 * camNoise.bi());
+            } else {
+                // Pilot ignition and main burn: softer and warmer than a pump injector.
+                if (c.lastPh < -12 && ph >= -12)
+                    cam += running * c.trim * (0.70 + 0.25 * camNoise.bi());
+                if (c.lastPh < 6 && ph >= 6 && c.Q > 0 && c.burning)
+                    seat += running * (0.45 + 0.60 * thr) * (1 + 0.20 * camNoise.bi());
+            }
         }
         valveTicks(c, a);
         c.lastPh = ph;
@@ -1239,7 +1249,7 @@ private:
         // 0 with no flow, 1 from about 70% of the redline at full load.
         fresh = plain || spec.diesel ? 0 : starter > 0 || catchT > 0 ? 1 : std::max(0.0, fresh - DT / 1.5);
         hushed = plain || spec.diesel ? 0 : starter > 0 || catchT > 0 ? 1 : std::max(0.0, hushed - DT / spec.hissBack);
-        const double pull = clampd(exFlow / rushRef, 0, 1), load = inCabin || plain || spec.pumpInjector ? 1 : std::max(pull, fresh);
+        const double pull = clampd(exFlow / rushRef, 0, 1), load = inCabin || plain || spec.pumpInjector || spec.commonRail ? 1 : std::max(pull, fresh);
         if (!plain) loose += (spec.bare * clampd(2 * pull - 1, 0, 1) - loose) * DT / 0.4;
         // A diesel knocks and hisses in full, except rolling along with little gas.
         ease = plain ? 0 : !spec.diesel ? 1 - fresh : inCabin ? 0 : clampd(vel / 5, 0, 1) * clampd(2 - 2 * load, 0, 1);
@@ -1250,6 +1260,7 @@ private:
         calm += (least + (1 - least) * load * load - calm) * DT / 0.15;
         rush = load + ease * (calm - load);
         if (spec.pumpInjector && !muteExtras) rush += running * (0.09 + 0.59 * pull - rush);
+        else if (spec.commonRail && !muteExtras) rush += running * (0.06 + 0.48 * pull - rush);
         air += ((catchT > 0 ? 0.3 : 1) - air) * DT * 20;                         // only a little air moves before the first burn
         rush *= air;
         const double bright = exDull + (exBright - exDull) * rush;
@@ -1477,7 +1488,7 @@ private:
         clunk -= clunk * DT * 420;
         // A diesel knocks almost as hard at idle as under load, and the whole block rings with it.
         double low = 1, knocks = k, ring = 0;
-        if (spec.diesel && !plain && !spec.pumpInjector) {
+        if (spec.diesel && !plain && !spec.pumpInjector && !spec.commonRail) {
             const double top = 0.7 * spec.redline;
             low = 1 + (std::max(1.0, top / std::max(rpm(), 0.9 * spec.idle)) - 1) * (1 - ease * (0.2 + 0.8 * thrLP));
             const double f = inCabin ? 0 : clampd((low - 1) / (top / spec.idle - 1), 0, 1);      // 1 at idle, 0 at high revs
@@ -1502,6 +1513,17 @@ private:
             mech *= 1 - running * (0.48 + 0.33 * turbo);
             const double fired = startT >= 0 ? 1 + 7 * std::exp(-startT / 0.35) : 1;        // it clatters hardest as it catches
             mech += (0.45 + 0.80 * speed + 0.25 * turbo) * (2.5 * rattle + 1.16 * tap) * fired;
+        } else if (spec.commonRail) {
+            const double gap = 30 / std::max(rpm(), 300.0);
+            const double brief = std::min(1.0, 0.27 * gap / 0.006);
+            cam -= cam * DT / (0.006 * brief);
+            seat -= seat * DT / (0.0014 * std::sqrt(brief));
+            const double rattle = head.run(camNoise.bi() * cam);
+            const double tap = needle.run(camNoise.bi() * seat);
+            const double speed = rpm() / spec.redline;
+            mech *= 1 - running * (0.45 + 0.30 * turbo);
+            const double fired = startT >= 0 ? 1 + 3.5 * std::exp(-startT / 0.32) : 1;
+            mech += (0.38 + 0.55 * speed + 0.20 * turbo) * (1.75 * rattle + 0.72 * tap) * fired;
         }
 
         if (spec.chatter > 0) {                                             // chain, clutch and gears: many small loose hits per turn
@@ -2305,20 +2327,21 @@ static std::vector<double> even(int n, double cycle = 720) {
         s.pedalTime = 0.9;                            // a big lever, moved with care
     });
 
-    add("2.0 HDi", "2.0 L common-rail diesel, smooth torque and turbo hum", [](EngineSpec& s) {
-        s.reductionStart = true; s.coldTurns = 2.0; s.startFast = 80; s.startFlare = 0.12; s.startOpen = 1; s.startLoud = 1.4;
-        s.diesel = true;
-        s.cyl = layout(even(4), {0}, {0.26, 0.21, 0.22, 0.27});    // fires 1-3-4-2 into a compact cast manifold
-        s.litres = 1.997; s.boreStroke = 0.966; s.compression = 17.6; s.rodRatio = 1.65; s.idle = 800; s.redline = 4800; s.inertia = 0.16;
-        s.breath = 0.86; s.evo = 128; s.evc = 372; s.ivo = 348; s.ivc = 580; s.burnVar = 0.035;
-        s.headerDia = 0.038;
-        s.exhaust = {{0.18, 0.048, 2500, 0.83}, {2.0, 0.058, 5000, 0.97}, {0.55, 0.175, 2100, 0.92}, {0.65, 0.056, 5400, 0.97}};
-        s.steep = 0.72; s.blown = Blown::Turbo; s.boostBar = 1.15; s.spool = 0.82; s.whistle = 1.3;
-        s.inLevel = 0.30; s.mechLevel = 0.09;
-        s.topVar = 0.45; s.exNoise = 0.55; s.intakeHiss = 0.55; s.turboHiss = 0.85;
-        s.mass = 1420; s.vmax = 260; s.gears = 6; s.spread = 5.5; s.shiftTime = 0.24;    // long gears: tops out near 205 km/h
-        s.block = {{760, 1650, 3100}};
-        s.grip = 0.65;                             // front-wheel drive
+    add("2.0 HDi", "2.0 L 107 hp common-rail diesel, Peugeot 807 MPV", [](EngineSpec& s) {
+        s.reductionStart = true; s.coldTurns = 2.1; s.startFast = 55; s.startFlare = 0.08; s.startOpen = 1; s.startLoud = 1.35;
+        s.starterDull = 2800;
+        s.diesel = true; s.commonRail = true;
+        s.cyl = layout(even(4), {0}, {0.25, 0.21, 0.22, 0.26});    // fires 1-3-4-2 into a short cast manifold
+        s.litres = 1.997; s.boreStroke = 0.966; s.compression = 17.6; s.rodRatio = 1.65; s.idle = 800; s.redline = 4500; s.inertia = 0.20;
+        s.breath = 0.78; s.friction = 1.10; s.evo = 128; s.evc = 372; s.ivo = 348; s.ivc = 580; s.burnVar = 0.04; s.topVar = 0.45;
+        s.headerDia = 0.036;
+        s.exhaust = {{0.16, 0.045, 2300, 0.82}, {2.0, 0.055, 4800, 0.97}, {0.55, 0.175, 2000, 0.92}, {0.65, 0.054, 5200, 0.97}};
+        s.steep = 0.68; s.blown = Blown::Turbo; s.boostBar = 0.90; s.spool = 0.95; s.whistle = 0.55;
+        s.inLevel = 0.28; s.mechLevel = 0.45;
+        s.exNoise = 0.45; s.intakeHiss = 0.45; s.turboHiss = 0.45;
+        s.mass = 1710; s.vmax = 185; s.gears = 5; s.spread = 4.6; s.shiftTime = 0.32;    // 5-speed MPV: tops out near 174 km/h
+        s.block = {{740, 1600, 3000}};
+        s.grip = 0.60; s.pedalTime = 0.24;         // front-wheel drive MPV
     });
 
     return list;
