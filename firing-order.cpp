@@ -101,6 +101,7 @@ constexpr double DT   = 1.0 / SR;
 constexpr double PATM = 101325.0;         // Pa
 constexpr double RGAS = 287.0;            // J/(kg K)
 constexpr double GAM  = 1.33;             // heat capacity ratio (hot-gas average)
+constexpr double AMBIENT_C = 20, WARM_C = 80, OPERATING_C = 90;
 
 static double clampd(double x, double lo, double hi) { return x < lo ? lo : (x > hi ? hi : x); }
 static double smooth01(double x) { x = clampd(x, 0, 1); return x * x * (3 - 2 * x); }
@@ -318,6 +319,7 @@ struct Telemetry {
     int  gear = 0;
     bool running = false, starting = false, limiter = false, shifting = false, clutchSlip = false, traction = false, launch = false;
     bool automatic = false, tcOn = true;
+    double tempC = AMBIENT_C, oilTempC = AMBIENT_C;
 };
 
 class Engine {
@@ -340,7 +342,10 @@ public:
     void setTraction(bool on)  { tcOn = on; }
     void setStall(bool on)     { stallMode = on; }
     void toggleIgnition()      { if (ignition) { ignition = false; starter = 0; } else start(); }
-    void setCold(double c)     { cold = c; }                                    // 0 = warmed up, 1 = stood overnight
+    void setCold(double c) {                                                      // 0 = warmed up, 1 = stood overnight
+        tempC = oilTempC = OPERATING_C - clampd(c, 0, 1) * (OPERATING_C - AMBIENT_C);
+        cold = coldFraction(tempC);
+    }
     void coldStart()           { neutral(); ignition = false; starter = 0; coolT = 0.4; }    // stops first, see warmUp()
     void start()               { ignition = true; starter = 5.0; startT = kickT = coolT = 0;
                                  if (spec.reductionStart) {
@@ -352,7 +357,10 @@ public:
                                  catchT = 0.35 + 0.30 * grit.uni(); }
     bool startSounds() const   { return spec.reductionStart && starter > 0; }
     double lightHold() const   { return std::max(0.25 + 0.10 * drive.compact, 0.010 / spec.inertia); }   // light engines need the starter longer
-    void warmStart()           { ignition = true; catchT = cold = 0; omega = spec.idle * 2 * PI / 60; }
+    void warmStart() {
+        setCold(0); ignition = true; catchT = starter = coolT = 0; startT = -1;
+        omega = spec.idle * 2 * PI / 60;
+    }
 
     // For another program that has its own car: speed, gas and spark cut stay as set until the next call.
     // Glide: seconds to reach the new speed. The time between two calls or a bit more hides the steps between them.
@@ -388,6 +396,7 @@ public:
         Telemetry t;
         t.rpm = rpm(); t.throttle = thr; t.pedal = pedal; t.brake = brake; t.clutch = 1 - clutchPedal;
         t.map = pPlenum / PATM; t.boost = boost / 1e5;
+        t.tempC = tempC; t.oilTempC = oilTempC;
         t.kmh = vel * 3.6; t.nm = showT; t.kw = std::max(0.0, showT * omega / 1000);
         t.gear = shifting && swapped ? shiftTo : gear;
         t.starting = ignition && (starter > 0 || rpm() < spec.idle * 0.35);
@@ -456,6 +465,7 @@ public:
         if (spec.flap) exL = exR = flapSound();
         stepCrank(torque);
         stepMechanical(knock, mech);
+        stepTemperature();
         road = roadSound();
 
         const bool closing = spec.bypassClose > 0;
@@ -580,6 +590,7 @@ private:
     bool   ignition = false;
     bool   firstFuel = false;
     double plate = 1;                             // eases the throttle open after a restart, 0 while switched off
+    double tempC = AMBIENT_C, oilTempC = AMBIENT_C, fuelHeat = 0;   // joules burned this step
     double cold = 1, startT = -1, catching = 1, goal = 1;              // see warmUp()
     double catchT = 0, starter = 0, kickT = 0, coolT = 0, coasting = 0, fuelCut = 0, limitHold = 0;
     bool   settling = false;                      // from cranking until the revs are down or the gas is touched
@@ -726,7 +737,7 @@ private:
     // so exLevel / inLevel / mechLevel mean the same thing for every engine.
     void calibrateLevels() {
         Engine t(spec, false);
-        t.ignition = true; t.holdRpm = true; t.gasTarget = t.pedal = 1; t.heat = 1; t.turbo = 1; t.cold = 0;
+        t.ignition = true; t.holdRpm = true; t.gasTarget = t.pedal = 1; t.heat = 1; t.turbo = 1; t.setCold(0);
         t.omega = spec.redline * 0.7 * 2 * PI / 60;
         double e = 0, i = 0, m = 0; int k = 0;
         OnePole hL, hR, hI; hL.set(35); hR.set(35); hI.set(35);
@@ -849,22 +860,37 @@ private:
         else if (gear > 1 && gearRpm(gear - 1) < down) shift(-1);
     }
 
-    // ---- idle control, limiter, turbo --------------------------------------------------
+    // ---- temperature, idle control, limiter, turbo -------------------------------------
+    static double coldFraction(double degrees) {
+        return clampd((WARM_C - degrees) / (WARM_C - AMBIENT_C), 0, 1);
+    }
+    void stepTemperature() {
+        // A third of combustion heat warms the block and coolant, about 25 kJ/K per litre.
+        const double rise = fuelHeat / (75000 * spec.litres);
+        fuelHeat = 0;
+        const double thermostat = clampd((tempC - WARM_C) / (OPERATING_C - WARM_C), 0, 1);
+        tempC += rise * (1 - thermostat) - (tempC - AMBIENT_C) * DT / 3600;
+        cold = coldFraction(tempC);
+        // Circulating oil lags the block. At rest the sump cools towards ambient.
+        oilTempC += omega > 1 ? (tempC - oilTempC) * DT / 60 : (AMBIENT_C - oilTempC) * DT / 3600;
+    }
+
     // A cold engine catches a few cylinders at a time, flares up, then falls to a fast idle that
     // eases down as it warms. Engines with little room above idle flare less.
     void warmUp() {
-        if (coolT > 0 && omega < 1 && (coolT -= DT) <= 0) { cold = 1; start(); }          // stood still for a moment
-        cold += ignition && catchT <= 0 ? -cold * DT / 3.5 : (1 - cold) * DT / 60;
+        if (coolT > 0 && omega < 1 && (coolT -= DT) <= 0) { setCold(1); start(); }       // stood still for a moment
         const double room = clampd((spec.redline / spec.idle - 2) / 7, 0.2, 1);
         catching = goal = 1;
         if (holdRpm) return;
-        goal += 0.25 * room * cold;                                     // fast idle
+        const double fast = 0.25 * room + (spec.reductionStart ? spec.startFast / spec.idle : 0);
+        const double idle = 0.03 + 0.05 * fast;                        // modest fast idle after the initial flare
+        goal += cold * idle;
         if (startT < 0) return;
         if (catchT <= 0) startT += DT;
+        goal += cold * (fast - idle) * (1 - smooth01((startT - 2) / 3));
         if (spec.reductionStart) {
             catching = 0.85 + 0.15 * smooth01(startT / 0.14);
             goal += (0.18 + spec.startFlare * std::max(cold, 0.6)) * std::exp(-std::max(0.0, startT - 0.28) / 0.55);
-            goal += (1 - smooth01((startT - 3) / 2)) * spec.startFast * drive.initialCold / spec.idle;
             if (startT > 5) startT = -1;
             return;
         }
@@ -1038,6 +1064,7 @@ private:
         const double P0 = c.P, r = (Vn - c.V) / Vn;
         c.P *= 1 - GAM * r + 0.5 * GAM * (GAM - 1) * r * r;
         double dq = burnHeat(c, ph);
+        fuelHeat += dq;
         c.T = c.P * Vn / (c.m * RGAS);
         const double hA = 1500 * pistonA * (0.25 + c.P * 4e-7) * (0.4 + omega * 2.2e-3);
         dq -= hA * (c.T - 460) * DT * 2.2 * spec.walls;
@@ -1408,7 +1435,9 @@ private:
     void stepCrank(double gasTorque) {
         const double n = omega * 60 / (2 * PI) / spec.redline;
         const double vol = spec.litres * 1e-3 * (spec.kind == Kind::Rotary ? 2 : 1);
-        const double fmep = (0.55 + 0.45 * n + 0.75 * n * n) * 1e5 * spec.friction;
+        const double oilCold = coldFraction(oilTempC);
+        const double viscous = 0.45 * (1 + oilCold * oilCold);
+        const double fmep = (0.55 + viscous * n + 0.75 * n * n) * 1e5 * spec.friction;
         const double strokes = spec.kind == Kind::TwoStroke ? 2 * PI : 4 * PI;
         double T = gasTorque;
         double drag = fmep * vol / strokes;
@@ -1484,7 +1513,8 @@ private:
         if (prev < spec.evc && a >= spec.evc && prev > 90) tick += loud * (0.5 + 0.5 * rng.uni());
     }
     void stepMechanical(double knock, double& mech) {
-        const double k = knockHp.hp(knock) * 2.2e-4;
+        const double clatter = spec.diesel ? 1 + 0.60 * cold : 1;
+        const double k = knockHp.hp(knock) * 2.2e-4 * clatter;
         clunk -= clunk * DT * 420;
         // A diesel knocks almost as hard at idle as under load, and the whole block rings with it.
         double low = 1, knocks = k, ring = 0;
@@ -1512,7 +1542,7 @@ private:
             const double speed = rpm() / spec.redline;
             mech *= 1 - running * (0.48 + 0.33 * turbo);
             const double fired = startT >= 0 ? 1 + 7 * std::exp(-startT / 0.35) : 1;        // it clatters hardest as it catches
-            mech += (0.45 + 0.80 * speed + 0.25 * turbo) * (2.5 * rattle + 1.16 * tap) * fired;
+            mech += (0.45 + 0.80 * speed + 0.25 * turbo) * (2.5 * rattle + 1.16 * tap) * fired * clatter;
         } else if (spec.commonRail) {
             const double gap = 30 / std::max(rpm(), 300.0);
             const double brief = std::min(1.0, 0.25 * gap / 0.0045);
@@ -1523,7 +1553,7 @@ private:
             const double speed = rpm() / spec.redline;
             mech *= 1 - running * (0.45 + 0.30 * turbo);
             const double fired = startT >= 0 ? 1 + 1.4 * std::exp(-startT / 0.25) : 1;
-            mech += (0.40 + 0.25 * speed + 0.12 * thrLP) * (0.95 * rattle + 1.35 * tap) * fired;
+            mech += (0.40 + 0.25 * speed + 0.12 * thrLP) * (0.95 * rattle + 1.35 * tap) * fired * clatter;
         }
 
         if (spec.chatter > 0) {                                             // chain, clutch and gears: many small loose hits per turn
@@ -3328,9 +3358,12 @@ static int runInteractive() {
         put("");
         std::string g = s.propeller ? "prop" : (t.gear == 0 ? "N" : std::to_string(t.gear));
         auto whole = [](double v) { return std::round(v) + 0.0; };   // never "-0"
-        std::snprintf(line, sizeof line, "  gear *%-4s*     *%3.0f* %-4s     *%4.0f* kW     *%5.0f* Nm     manifold *%4.2f* bar",
+        std::snprintf(line, sizeof line, "  gear *%-4s*   *%3.0f* %-4s   *%4.0f* kW   *%5.0f* Nm   manifold *%4.2f* bar   temp ",
                       g.c_str(), whole(mph ? t.kmh / 1.609344 : t.kmh), mph ? "mph" : "km/h", whole(t.kw), whole(t.nm), t.map * 1.013);
-        put(styled(line));
+        const int temp = static_cast<int>(std::lround(t.tempC));
+        char gauge[32];
+        std::snprintf(gauge, sizeof gauge, "\x1b[1;38;5;%dm%d\u00B0C\x1b[0m", temp < 50 ? 75 : temp < WARM_C ? 214 : 78, temp);
+        put(styled(line) + gauge);
         const RunTimer& run = mph ? seen.imperial : seen.metric;
         auto timed = [](double now, double last, const char* fmt) {                 // amber while it counts
             char v[24] = "   --"; const bool live = now > 0;
