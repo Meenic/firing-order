@@ -2026,8 +2026,11 @@ static std::vector<double> even(int n, double cycle = 720) {
 //  6. MICROPHONES, SPACE AND MASTERING
 // =============================================================================
 
-enum class Mic { Outside = 0, EngineBay = 1, Cabin = 2 };
-[[maybe_unused]] static const char* micName(int m) { return m == 0 ? "Outside" : (m == 1 ? "Engine bay" : "Cabin"); }
+enum class Mic { Outside = 0, EngineBay = 1, Cabin = 2, DriveBy = 3 };
+[[maybe_unused]] static const char* micName(int m) {
+    if (m == static_cast<int>(Mic::DriveBy)) return "Drive-by";
+    return m == 0 ? "Outside" : m == 1 ? "Engine bay" : "Cabin";
+}
 
 class Studio {
     struct Space {
@@ -2056,6 +2059,50 @@ class Studio {
         }
     } scene, airPath, hissPath;
 
+    struct Roadside {
+        static constexpr double offset = 4.5, start = -45, end = 75, overlap = 15;  // metres
+        static constexpr double spacing = 2 * end - overlap;
+        static constexpr double samplesPerMetre = RATE / 343.0;
+        Delay sound;
+        OnePole air, nextAir, idleAir;
+        double x = start;
+
+        Roadside() { sound.init(std::hypot(end, offset) * samplesPerMetre); }
+        void reset() {
+            if (!sound.w) return;
+            std::fill(sound.buf.begin(), sound.buf.end(), 0.0f);
+            sound.w = 0;
+            x = start;
+            air = nextAir = idleAir = {};
+        }
+        void run(double speed, double& L, double& R) {
+            const double source = 0.5 * (L + R);
+            L = R = 0;
+            auto hear = [&](double along, double level, OnePole& filter) {
+                const double r = std::sqrt(along * along + offset * offset);
+                filter.set(18000 / (1 + 0.03 * (r - offset)), RATE);
+                const double sample = filter.lp(sound.read(r * samplesPerMetre)) * level * offset / r;
+                const double pan = (2 / PI) * std::atan2(along, offset);
+                L += sample * std::sqrt(0.5 * (1 - pan));
+                R += sample * std::sqrt(0.5 * (1 + pan));
+            };
+
+            // Blend from a nearby idle without sweeping the delay as the car pulls away.
+            const double moving = smooth01((speed - 0.15) / 2);
+            if (moving < 1) hear(-12, 1 - moving, idleAir);
+            if (moving == 0) x = start;
+            else {
+                x += speed / RATE;
+                if (x >= end) { x -= spacing; air = nextAir; }
+                // The next approach overlaps the last few metres of the outgoing pass.
+                const double mix = smooth01((x - (end - overlap)) / overlap);
+                hear(x, moving * (1 - mix), air);
+                if (mix > 0) hear(x - spacing, moving * mix, nextAir);
+            }
+            sound.write(source);
+        }
+    } roadside;
+
 public:
     std::atomic<int> mic{0};
     std::atomic<double> volume{0.8};
@@ -2079,11 +2126,15 @@ public:
         for (double& h : fir) h /= sum;
     }
 
-    void forget() { env = 0; gain = 0.3; lift = 1; }
+    void forget() { env = 0; gain = 0.3; lift = 1; roadside.reset(); }
 
     void render(Engine& e, float* out, int frames, double fade0 = 1, double fade1 = 1) {
-        const int m = mic.load();
-        const double vol = volume.load(), power = -0.55 * levelControl.load();
+        const int selected = mic.load();
+        const bool driveBy = selected == static_cast<int>(Mic::DriveBy);
+        const int m = driveBy ? static_cast<int>(Mic::Outside) : selected;
+        if (!driveBy) roadside.reset();
+        const double master = volume.load(), power = -0.55 * levelControl.load();
+        const double vol = driveBy ? 1 : master;
         const double roadLevel = m == 0 ? 0.6 : m == 1 ? 0.3 : 0.8;
         const bool stereoWind = !e.spec.propeller && !e.spec.flap;
         e.inCabin = m == static_cast<int>(Mic::Cabin);
@@ -2119,7 +2170,8 @@ public:
             gain += 0.002 * (std::min(g, 1.6) - gain);
             const bool start = e.startSounds();                              // 3 dB louder until the engine has settled
             lift += ((start ? 1.41 : 1) - lift) * (start ? 0.004 : 0.00003);
-            const double fade = (fade0 + (fade1 - fade0) * n / frames) * lift;
+            const double ramp = fade0 + (fade1 - fade0) * n / frames;
+            const double fade = driveBy ? lift : ramp * lift;
             L *= gain * vol * fade * 1.15; R *= gain * vol * fade * 1.15;
             // Replace only the wind after level control, including its reflections.
             if (stereoWind) {
@@ -2137,6 +2189,10 @@ public:
             hissPath.run(dl, dr, m, wet);
             const double amount = gain * vol * fade * 1.15 * smooth01(e.hissBlend);
             L += dl * amount; R += dr * amount;
+            if (driveBy) {
+                roadside.run(e.telemetry().kmh / 3.6, L, R);
+                L *= master * ramp; R *= master * ramp;    // fade the sound arriving at the mic
+            }
             out[2 * n]     = static_cast<float>(limit(L));
             out[2 * n + 1] = static_cast<float>(limit(R));
         }
@@ -2875,7 +2931,7 @@ static int runInteractive() {
             else if (k == 'g') { autoGear = !autoGear; say(autoGear ? "Automatic gearbox: just use the gas and brake" : usingPad ? "Manual gearbox: X/Z or RB/LB shift up/down" : "Manual gearbox: X/Z shift up/down"); }
             else if (k == 't') { traction = !traction; say(traction ? "Traction control on" : "Traction control off: expect wheelspin"); }
             else if (k == 'l') { stallOpt = !stallOpt; say(stallOpt ? "Stalling on: let the clutch out at idle to stall" : "Stalling off: clutch launch assist on"); }
-            else if (k == 'c') studio.mic = (studio.mic + 1) % 3;
+            else if (k == 'c') studio.mic = (studio.mic + 1) % 4;
             else if (k == '+' || k == '=') studio.volume = std::min(1.5, studio.volume + 0.1);
             else if (k == '-') studio.volume = std::max(0.0, studio.volume - 0.1);
             else if (k == 'r') {
@@ -3072,7 +3128,8 @@ static int usage(int code) {
     std::puts("firing-order                                   live, interactive\n"
               "firing-order --list                            list the engines\n"
               "firing-order --ids                             list their ids\n"
-              "firing-order --render <n|id> <file.wav> [sec] [mic]  write one engine (mic: 0 outside, 1 engine bay, 2 cabin)\n"
+              "firing-order --render <n|id> <file.wav> [sec] [mic]  write one engine\n"
+              "    mic (0..3): 0 outside, 1 engine bay, 2 cabin, 3 drive-by\n"
               "firing-order --render-all <folder> [sec]       write every engine\n"
               "firing-order --test                            check every engine on this computer\n"
               "firing-order --version");
@@ -3108,7 +3165,7 @@ int main(int argc, char** argv) {
         else while (i < specs.size() && specs[i].id != argv[2]) ++i;
         if (i == specs.size()) { std::fprintf(stderr, "No engine '%s'. Use a number from 1 to %zu, or an id from --ids\n", argv[2], specs.size()); return 1; }
         if (argc > 4 && badSeconds(argv[4], sec)) return 1;
-        if (argc > 5 && !number(argv[5], "0123456789", 0, 2, mic)) { std::fprintf(stderr, "Mic must be 0 to 2\n"); return 1; }
+        if (argc > 5 && !number(argv[5], "0123456789", 0, 3, mic)) { std::fprintf(stderr, "Mic must be 0 to 3\n"); return 1; }
         return renderFile(specs[i], argv[3], sec, static_cast<int>(mic), cmd == "--trace") ? 0 : 1;
     }
     if (cmd == "--render-all" && argc >= 3) {

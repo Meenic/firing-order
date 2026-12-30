@@ -45,6 +45,7 @@ Press `G` for the automatic gearbox and hold `W`, or press `A` and let it drive 
 ```shell
 ./firing-order --render 3 v10.wav 30        # 30 seconds of engine 3
 ./firing-order --render 3 cabin.wav 30 2    # the same from the cabin (0 outside, 1 engine bay)
+./firing-order --render grand-prix-v10 pass.wav 30 3  # drive-by from the roadside
 ./firing-order --render-all sounds 30       # every engine
 ```
 
@@ -67,7 +68,7 @@ Checks idle speed, peak rpm and loudness for every engine.
 | **Pedals**    | `W` or `↑` gas, `S` or `↓` brake, `V` clutch, `Space` blips, gas in gear, `0`-`9` hold it at a set position, from closed to full |
 | **Gears**     | `X` up, `Z` down, `G` automatic gearbox, `B` launch control                                                                      |
 | **Engine**    | `←` `→` change engine, `E` ignition, `K` cold start                                                                              |
-| **Sound**     | `C` moves the microphone (outside, engine bay, cabin), `+` `-` volume, `R` records to a WAV file                                 |
+| **Sound**     | `C` moves the microphone (outside, engine bay, cabin, drive-by), `+` `-` volume, `R` records to a WAV file                       |
 | **Dashboard** | `U` switches between km/h and mph, `Backspace` clears the peaks and times                                                        |
 | **Other**     | `A` drives itself, `T` traction control, `L` stalling, `Q` quit                                                                  |
 
