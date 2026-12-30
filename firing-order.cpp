@@ -781,7 +781,7 @@ private:
 
         for (int i = 0; i < 3; ++i) res[i].bandpass(spec.block[i], i == 0 ? 2.2 : 3.0, SR);
         if (spec.pumpInjector) { head.bandpass(690, 1.1, SR); needle.bandpass(2150, 1.4, SR); }
-        else if (spec.commonRail) { head.bandpass(580, 1.15, SR); needle.bandpass(1750, 1.4, SR); }
+        else if (spec.commonRail) { head.bandpass(880, 1.3, SR); needle.bandpass(1880, 1.6, SR); }
         grit.s ^= static_cast<uint32_t>(spec.redline * 977 + spec.litres * 1e5);       // no two starters share their noise
         rubber.s += 2 * static_cast<uint32_t>(spec.mass * 113 + spec.grip * 1000);
         kick = spec.reductionStart && spec.kind == Kind::TwoStroke;
@@ -1203,11 +1203,11 @@ private:
                 if (c.lastPh < 8 && ph >= 8 && c.Q > 0 && c.burning)
                     seat += running * (0.6 + 0.8 * thr) * (1 + 0.25 * camNoise.bi());
             } else {
-                // Pilot ignition and main burn: softer and warmer than a pump injector.
-                if (c.lastPh < -12 && ph >= -12)
-                    cam += running * c.trim * (0.70 + 0.25 * camNoise.bi());
-                if (c.lastPh < 6 && ph >= 6 && c.Q > 0 && c.burning)
-                    seat += running * (0.45 + 0.60 * thr) * (1 + 0.20 * camNoise.bi());
+                // Pilot ignition and main burn: crisp, even common-rail tick without PD hammer.
+                if (c.lastPh < -11 && ph >= -11)
+                    cam += running * c.trim * (0.65 + 0.25 * camNoise.bi());
+                if (c.lastPh < 5 && ph >= 5 && c.Q > 0 && c.burning)
+                    seat += running * (0.75 + 0.45 * thr) * (1 + 0.15 * camNoise.bi());
             }
         }
         valveTicks(c, a);
@@ -1348,7 +1348,7 @@ private:
         calm += (least + (1 - least) * load * load - calm) * DT / 0.15;
         rush = load + ease * (calm - load);
         if (spec.pumpInjector && !muteExtras) rush += running * (0.09 + 0.59 * pull - rush);
-        else if (spec.commonRail && !muteExtras) rush += running * (0.06 + 0.48 * pull - rush);
+        else if (spec.commonRail && !muteExtras) rush += running * (0.08 + 0.82 * pull - rush);
         air += ((catchT > 0 ? 0.3 : 1) - air) * DT * 20;                         // only a little air moves before the first burn
         rush *= air;
         const double bright = exDull + (exBright - exDull) * rush;
@@ -1612,15 +1612,15 @@ private:
             mech += (0.45 + 0.80 * speed + 0.25 * turbo) * (2.5 * rattle + 1.16 * tap) * fired;
         } else if (spec.commonRail) {
             const double gap = 30 / std::max(rpm(), 300.0);
-            const double brief = std::min(1.0, 0.27 * gap / 0.006);
-            cam -= cam * DT / (0.006 * brief);
-            seat -= seat * DT / (0.0014 * std::sqrt(brief));
+            const double brief = std::min(1.0, 0.25 * gap / 0.0045);
+            cam -= cam * DT / (0.0045 * brief);
+            seat -= seat * DT / (0.0012 * std::sqrt(brief));
             const double rattle = head.run(camNoise.bi() * cam);
             const double tap = needle.run(camNoise.bi() * seat);
             const double speed = rpm() / spec.redline;
             mech *= 1 - running * (0.45 + 0.30 * turbo);
-            const double fired = startT >= 0 ? 1 + 3.5 * std::exp(-startT / 0.32) : 1;
-            mech += (0.38 + 0.55 * speed + 0.20 * turbo) * (1.75 * rattle + 0.72 * tap) * fired;
+            const double fired = startT >= 0 ? 1 + 1.4 * std::exp(-startT / 0.25) : 1;
+            mech += (0.40 + 0.25 * speed + 0.12 * thrLP) * (0.95 * rattle + 1.35 * tap) * fired;
         }
 
         if (spec.chatter > 0) {                                             // chain, clutch and gears: many small loose hits per turn
