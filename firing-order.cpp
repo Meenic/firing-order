@@ -2462,8 +2462,8 @@ private:
         while (i < in.size()) {
             const unsigned char c = static_cast<unsigned char>(in[i]);
             if (c != 27) { press(c, 1, now, keys); ++i; continue; }
-            if (i + 1 >= in.size()) { ++i; continue; }                           // a lone Escape key
-            if (in[i + 1] != '[' && in[i + 1] != 'O') { i += 2; continue; }
+            if (i + 1 >= in.size()) break;                                       // the rest may still be on its way
+            if (in[i + 1] != '[' && in[i + 1] != 'O') { ++i; continue; }         // a lone Escape key
             size_t e = i + 2;
             while (e < in.size() && !(in[e] >= '@' && in[e] <= '~')) ++e;
             if (e >= in.size()) break;                                           // sequence not complete yet
@@ -2475,13 +2475,12 @@ private:
             if (now > gasUntil) gas = repeating = false;
             if (now > brakeUntil) braking = false;
             if (now > clutchUntil) clutch = false;
-            if (now > spaceUntil) space = false;
         }
         return keys;
     }
 private:
     using Clock = std::chrono::steady_clock;
-    Clock::time_point gasUntil{}, brakeUntil{}, clutchUntil{}, spaceUntil{}, launchUntil{};
+    Clock::time_point gasUntil{}, brakeUntil{}, clutchUntil{}, launchUntil{};
     std::string in; bool repeating = false;
 
     void sequence(const std::string& p, char end, Clock::time_point now, std::vector<int>& keys) {
@@ -2504,7 +2503,7 @@ private:
             if (on && k == 'w') repeating = true;
             until = now + std::chrono::milliseconds(on ? 140 : 560); on = true;
         };
-        if (k == ' ') pedalKey(space, spaceUntil);
+        if (k == ' ') space = realKeys && event != 3;                                // without key-up it only blips
         if (k == 'w') pedalKey(gas, gasUntil);
         else if (k == 's') pedalKey(braking, brakeUntil);
         else if (k == 'v') { pedalKey(clutch, clutchUntil); return; }
