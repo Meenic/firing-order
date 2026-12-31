@@ -1,0 +1,74 @@
+name: wavs
+
+# WAV files of the engines a pull request adds or changes. Runs code from forks: keep it read-only, without secrets.
+on:
+  pull_request:
+    paths: ["engines/**", firing-order.cpp, CMakeLists.txt, .github/workflows/wavs.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wavs-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  wavs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2    # HEAD is the pull request merged into main, HEAD^1 is main
+          persist-credentials: false
+      - name: Build before and after
+        shell: bash
+        run: |
+          git worktree add before HEAD^1
+          git worktree add after HEAD
+          build() { cmake -S $1 -B $1/build && cmake --build $1/build; }
+          build before & before=$!
+          build after
+          wait $before
+      - name: Render every engine
+        shell: bash
+        run: |
+          for side in before after; do
+            mkdir $side/wavs
+            $side/build/firing-order --ids | awk '{print $2}' |
+              xargs -P "$(nproc)" -I{} $side/build/firing-order --render {} $side/wavs/{}.wav 45
+          done
+      - name: Keep the engines that changed
+        shell: bash
+        run: |
+          mkdir wavs
+          own=$(git diff --name-only HEAD^1 HEAD -- engines | sed -n 's|^engines/\(.*\)\.inc$|\1|p')
+          others=0
+          echo "### Engines that sound different" >> "$GITHUB_STEP_SUMMARY"
+          for id in $(after/build/firing-order --ids | awk '{print $2}'); do
+            cmp -s before/wavs/$id.wav after/wavs/$id.wav && continue
+            # A change in firing-order.cpp can reach every engine: 5 besides the pull request's own are enough.
+            if ! grep -qxF -e "$id" <<< "$own" && [ $((++others)) -gt 5 ]; then
+              echo "- $id (no WAV)" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            cp after/wavs/$id.wav wavs/$id-after.wav
+            if [ -f before/wavs/$id.wav ]; then
+              cp before/wavs/$id.wav wavs/$id-before.wav
+              echo "- $id" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "- $id (new)" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          [ -n "$(ls wavs)" ] || echo "None." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        id: upload
+        with:
+          name: wavs
+          path: wavs
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Link the download
+        if: steps.upload.outputs.artifact-url
+        run: |
+          echo >> "$GITHUB_STEP_SUMMARY"
+          echo "[Download the WAVs](${{ steps.upload.outputs.artifact-url }}), kept for 14 days." >> "$GITHUB_STEP_SUMMARY"
