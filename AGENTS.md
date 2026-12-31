@@ -65,7 +65,8 @@ When the dashboard or keys change, run it live and check that it still fits in
 ## Other people's pull requests
 
 - Read the code before building or running it, and before approving its checks.
-- For a new engine, the owner listens to a WAV before merging.
+- For a new engine, the owner listens to a WAV before merging. The `wavs` check makes
+  one, and before and after for changed engines: open its run and see the summary.
 - A big rewrite starts as an issue, not a pull request.
 
 ## Releasing

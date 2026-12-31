@@ -6,7 +6,7 @@ What comes next, in order. This is a hobby project, so there are no dates.
 
 - [x] One file per engine, and the whole program as one file in each release
 - [x] Pick an engine by its id, and explain mistakes in an engine
-- [ ] Pull requests get WAV files of new and changed engines, before and after
+- [x] Pull requests get WAV files of new and changed engines, before and after
 - [x] More natural light throttle, lift-offs, tyres and cold starts
 - [x] More natural turbos and exhausts
 - [x] Less hiss and wind noise while driving

@@ -9,8 +9,9 @@ Thanks for wanting to help! This is a hobby project, so replies can take a while
 - **Adding an engine?** One per pull request, as one new file: copy a file in `engines/`
   and change the numbers. The file name is the engine's id and never changes, so pick a
   clear one with only `a-z`, `0-9`, dots and dashes (not only digits), like
-  `nissan-350z.inc`. Attach a WAV so we can hear it:
-  `./firing-order --render <id> engine.wav 30`.
+  `nissan-350z.inc`. To hear it, run
+  `./firing-order --render <id> engine.wav 45`. The pull request's `wavs` check makes the
+  same WAV for us.
 - **Planning something big?** Open an issue before you write the code.
 
 Please keep the rest in `firing-order.cpp`, with no libraries and no audio samples. Run
