@@ -7,8 +7,8 @@ What comes next, in order. This is a hobby project, so there are no dates.
 - [x] One file per engine, and the whole program as one file in each release
 - [ ] Pick an engine by its id, list engines as JSON, and explain mistakes in an engine
 - [ ] Pull requests get WAV files of new and changed engines, before and after
-- [ ] More natural light throttle, lift-offs, tyres and cold starts
-- [ ] More natural full throttle, turbos, superchargers and exhausts
+- [x] More natural light throttle, lift-offs, tyres and cold starts
+- [x] More natural turbos and exhausts
 - [ ] Less hiss and wind noise while driving
 - [ ] Smoother changes as the throttle opens
 - [ ] More character in the mechanical sounds, pops and rattles

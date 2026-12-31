@@ -242,7 +242,7 @@ struct EngineSpec {
     double startClatter = 0;                     // a big twin's starter rattles at every compression
     double starterGear = 1;                      // whine of its reduction gear
     double starterDull = 0;                      // Hz, above this its sound fades, 0 = bright
-    double starterDecay = 0;                     // how fast its sound fades after release, per second
+    double starterDecay = 10;                    // how fast its sound fades after release, per second
     bool   fadeCrank = false;                    // its sound fades as the engine nears idle
     bool   spragStart = false;                   // permanently meshed bike starter
     double caseLevel = 1;                        // shaking of the engine while it catches
@@ -326,7 +326,7 @@ public:
 
     // Engines with another seed differ a little, like two cars of the same model.
     explicit Engine(const EngineSpec& s, bool calibrate = true, uint32_t seed = 0) : spec(s) {
-        for (Rng* r : {&rng, &camNoise, &grit, &plates, &airRng}) r->s *= 2 * seed + 1;    // odd, so never 0
+        for (Rng* r : {&rng, &camNoise, &grit, &plates, &airRng, &rubber}) r->s *= 2 * seed + 1;    // odd, so never 0
         build();
         if (calibrate) calibrateLevels();
     }
@@ -400,13 +400,13 @@ public:
 
     // Stereo wind at the output rate. The two ears share the low frequencies.
     void airflow(int mic, double& left, double& right) {
-        if (vel <= 0 || still <= 0) { left = right = 0; return; }
+        if (vel <= 0) { left = right = 0; return; }
         const double slow = 440 * drift[1].lp(drift[0].lp(airRng.bi()));
         const double fast = 175 * buffet[1].lp(buffet[0].lp(airRng.bi()));
         const double gust = clampd(1 + 0.087 * slow + 0.032 * fast, 0.55, 1.55);
         const double speed = vel * (3.6 / 130);     // 1 at 130 km/h
         const double v = speed * (0.7 + 0.3 * gust);
-        const double level = 0.174 * still * gust * v * v * (2 * v / (1 + v * v));
+        const double level = 0.174 * gust * v * v * (2 * v / (1 + v * v));
         const double tone = (mic == 2 ? 0.74 : mic == 1 ? 0.94 : 1.32) * (0.55 + 0.45 * v);
         const double core = airRng.bi();
         auto ear = [&](Air& a) {
@@ -473,7 +473,8 @@ public:
         if (spec.reductionStart && startT >= 0) {
             const double pickup = (1 - smooth01((startT - 0.35) / 1.4)) * (1 - smooth01(thrLP / 0.25));
             const double cut = spec.cyl.size() >= 8 ? 0 : spec.cyl.size() <= 4 ? 0.60 : 0.90;
-            const double flow = 1 - cut * (1 - spec.startOpen) * pickup;
+            const double caught = smooth01((rpm() / spec.idle - 0.5) / 0.6);
+            const double flow = 1 - cut * (1 - spec.startOpen) * pickup * (1 - 0.55 * caught);
             const double dry = kick && !boot.fired ? 0.008 : 1;          // no fire yet, only air
             puffing += (dry - puffing) * DT * (dry < puffing ? 1000 : 150);
             exL *= flow; exR *= flow; in *= flow;
@@ -483,21 +484,89 @@ public:
             mech += shake; cranked += shake;
         }
         else breath += catchT > 0 && cranking() ? (1 - breath) * DT * 5 : -breath * DT * 60;      // huffing through the pipes before it fires
-        road += (inCabin ? 0.5 : 1.8) * cranked;                        // the starter reaches you past the car, too
         exL *= 1 + 1.5 * breath; exR *= 1 + 1.5 * breath;
         for (int i = 0; i < 2; ++i) hissDelta[i] *= 1 + 1.5 * breath;
         hush += ((overrun && !plain ? 0.3 : 1) - hush) * DT * (thrLP > 0.05 ? 30 : 2);       // an engine coasting with the gas shut is quiet
         exL *= hush * gEx * spec.exLevel; exR *= hush * gEx * spec.exLevel;
+        if (!plain && !muteExtras) {
+            const double part = smooth01((gasTarget - 0.03) / 0.12) * (1 - smooth01((gasTarget - 0.35) / 0.40));
+            const double firingHz = omega * banks.size() / bankAngle;
+            const double speed = smooth01(rpm() / spec.idle - 1), rate = smooth01((firingHz - 80) / 160);
+            const double target = spark && !shifting ? part * speed : 0;
+            cruise = travel(cruise, target * rate, 0.38, 0.035);
+            // Remember part throttle through the pedal's last bit of travel.
+            const bool lifting = ignition && gasTarget < 0.02 && !spec.diesel && (gear > 0 || holdRpm);
+            if (!lifting) recentCruise = travel(recentCruise, cruise, 0.38, 0.25);
+            coast = travel(coast, lifting ? std::min(recentCruise, speed * rate) : 0, 0.05, 0.035);
+            const double gap = clampd(bankAngle * SR / std::max(omega, 1.0), 1, ExhaustPulse::maxGap);
+            // At lower firing rates keep the beats distinct and bring out the casing instead.
+            const double shellTarget = spec.diesel ? 0 : target * (1 - rate);
+            if (shellMix == 0 && shellTarget > 0) shellL = shellR = ExhaustShell{};
+            shellMix = travel(shellMix, shellTarget, 0.38, 0.035);
+            const double pulseMix = cruise + 0.28 * shellMix;
+            exL = pulseL.run(exL, gap, pulseMix);
+            exR = pulseR.run(exR, gap, pulseMix);
+            if (shellMix > 0) {
+                double l = 0, r = 0;
+                for (const auto& b : banks) {
+                    const double wave = b.pipes.front().outF * gEx * spec.exLevel;
+                    l += b.panL * wave; r += b.panR * wave;
+                }
+                exL += shellMix * shellL.run(l, exL);
+                exR += shellMix * shellR.run(r, exR);
+            }
+        }
         in = in * gIn * spec.inLevel + blowerSound();
         if (spec.propeller) { double p = propSound(); exL += p; exR += p; }
-        // Switched off and stopped: leftover pressure waves and the wind of a rolling car fade out.
+        // Only the engine fades when the crank stops. The car can keep rolling.
         still = clampd(still + DT * (ignition || omega > 1 ? 10 : -1), 0, 1);
-        exL *= still; exR *= still; in *= still; mech *= still; road *= still; wind *= still;
+        exL *= still; exR *= still; in *= still; mech *= still;
+        road += (inCabin ? 0.5 : 1.8) * cranked * still;
         for (int i = 0; i < 2; ++i) hissDelta[i] *= -hush * gEx * spec.exLevel * still;
         hissDelta[2] *= still;
     }
 
 private:
+    // Compare low and mid frequencies one average bank firing apart.
+    struct ExhaustPulse {
+        static constexpr double maxGap = SR * 0.04;
+        Delay past;
+        Biquad mid, rolloff;
+        OnePole tone, total, change;
+        ExhaustPulse() {
+            past.init(maxGap);
+            mid.bandpass(330, 0.68, SR); rolloff.lowpass(1000, 0.73, SR);
+            tone.set(750); total.set(6); change.set(6);
+        }
+        double run(double x, double gap, double mix) {
+            const double v = rolloff.run(mid.run(x));
+            const double prior = past.read(gap), delta = v - prior;
+            past.write(v - 0.25 * delta);
+            const double power = total.lp(v * v), variation = change.lp(delta * delta);
+            const double lift = 11 * power / (power + 3 * variation + 0.0002);  // less when already uneven
+            return x + mix * (lift * delta - 0.40 * tone.hp(x));
+        }
+    } pulseL, pulseR;
+    double bankAngle = 0, cruise = 0, recentCruise = 0, coast = 0;
+
+    // Positive pressure pulses in the first pipe excite two casing modes.
+    struct ExhaustShell {
+        OnePole pressure, bright, edgePower, shellPower;
+        Biquad low, mid;
+        ExhaustShell() {
+            pressure.set(80); bright.set(455); edgePower.set(5); shellPower.set(5);
+            low.bandpass(235, 1.8, SR); mid.bandpass(322, 1.6, SR);
+        }
+        double run(double wave, double exhaust) {
+            const double push = std::max(0.0, pressure.hp(wave));
+            const double shell = low.run(push) + 0.5 * mid.run(push);
+            const double edge = bright.hp(exhaust);
+            const double gain = std::sqrt(edgePower.lp(edge * edge) / (shellPower.lp(shell * shell) + 0.001));
+            return std::min(0.58, 1.55 * gain) * shell - 0.50 * edge;
+        }
+    } shellL, shellR;
+    double shellMix = 0;
+
     struct Cylinder {
         CylSpec s{};
         int header = 0;
@@ -530,8 +599,11 @@ private:
         Pulse pulse;
         Delay travel, path;
         double flight = 0;
-        OnePole swirl;
+        OnePole swirl, closed;
         double distance = 0, tipDelta = 0;
+        Biquad chamber;
+        OnePole strike, packing;
+        double expansion = 0;
     };
 
     std::vector<Cylinder> cyls;
@@ -594,9 +666,11 @@ private:
     double vel = 0, accel = 0, wheel = 0, slip = 0, tyreF = 0, gTop = 1, tcCut = 0, tcHeld = 0, showT = 0;
     bool   tcOn = true;
     double bovPhase = 0, bovT = 0, bovAmp = 0, lastThr = 0;
+    Biquad vent;
     double phTurbo = 0, phBlower = 0, phGear = 0, phProp = 0;
     OnePole bovLp, bovHp, propLp, propHp, whLp, roadLp, windLp, windHp, scrubLp;
-    Biquad sq1, sq2;
+    Rng rubber{0x353ac8e5u};
+    Biquad belt, tread;
     double sqEnv = 0, clunk = 0;
     double wob = 0;
 
@@ -638,6 +712,7 @@ private:
         int nb = 0;
         for (auto& c : spec.cyl) nb = std::max(nb, c.bank + 1);
         banks.resize(nb);
+        bankAngle = (cycle * PI / 180) * nb / n;
         const double Sh = PI * spec.headerDia * spec.headerDia / 4;
 
         cyls.resize(n);
@@ -666,9 +741,20 @@ private:
                 bk.pipes.back().init(p.len * (1 + 0.035 * b / std::max(1, nb)), PI * p.dia * p.dia / 4,
                                      cEx * 0.95, rhoEx, p.lossHz, p.gain, spec.steep);
             }
+            const size_t np = bk.pipes.size();
+            if (np >= 3) {
+                const Pipe& can = bk.pipes[np - 2];
+                const double throat = std::max(bk.pipes[np - 3].S, bk.pipes.back().S);
+                bk.expansion = smooth01((can.S / throat - 1) / 4);
+                if (bk.expansion > 0) {
+                    const double quarter = SR / (4 * can.D);
+                    bk.chamber.bandpass(quarter, 0.9, SR);
+                    bk.strike.set(80); bk.packing.set(1.5 * quarter);
+                }
+            }
             const double rTip = spec.exhaust.back().dia / 2;
             bk.tip.set(clampd(0.18 * cEx / rTip, 800, 9000)); bk.edge.set(1400); bk.skipHp.set(750); bk.skip.bandpass(750, 1.5, SR);
-            bk.n2.set(260); bk.air.set(spec.airHz);
+            bk.n2.set(260); bk.air.set(spec.airHz); bk.closed.set(205);
             if (spec.stackSpacing > 0) {
                 bk.flight = 1 + b * spec.stackSpacing * SR / 343;
                 bk.path.init(bk.flight);
@@ -695,6 +781,7 @@ private:
         for (int i = 0; i < 3; ++i) res[i].bandpass(spec.block[i], i == 0 ? 2.2 : 3.0, SR);
         if (spec.pumpInjector) { head.bandpass(690, 1.1, SR); needle.bandpass(2150, 1.4, SR); }
         grit.s ^= static_cast<uint32_t>(spec.redline * 977 + spec.litres * 1e5);       // no two starters share their noise
+        rubber.s += 2 * static_cast<uint32_t>(spec.mass * 113 + spec.grip * 1000);
         kick = spec.reductionStart && spec.kind == Kind::TwoStroke;
         if (spec.starterDull > 0) dullLp.set(spec.starterDull);
         basket[0].bandpass(1450, 9, SR); basket[1].bandpass(2350, 12, SR); basket[2].bandpass(3600, 14, SR);
@@ -708,9 +795,9 @@ private:
             a.split.set(490, RATE); a.cut.set(38, RATE); a.sway.set(1.6, RATE);
             a.high.set(350, RATE); a.edge1.set(710, RATE); a.edge2.set(1500, RATE);
         }
-        roadLp.set(260); windLp.set(900); windHp.set(250); scrubLp.set(2600);
+        roadLp.set(135); windLp.set(900); windHp.set(250); scrubLp.set(1250);
         sway.set(2.5); soft.set(2600); wet.set(3500); cheeks.bandpass(250, 1.1, SR);
-        sq1.bandpass(815, 14, SR); sq2.bandpass(1240, 11, SR);
+        belt.bandpass(215, 1.6, SR); tread.bandpass(920, 0.85, SR);
 
         const double perCycle = spec.kind == Kind::TwoStroke ? 2 : 1;
         const double shown = spec.litres * (spec.kind == Kind::Rotary ? 2 : 1);
@@ -1336,6 +1423,15 @@ private:
                     rad += nz * (1 - inside); b.fIn += nz * inside / burble;      // hiss from inside the tailpipe takes on its sound
                     p.send(b.fIn, back);
                     rad = b.air.lp(rad);
+                    if (b.expansion > 0 && !muteExtras && !plain) {
+                        const double hit = std::max(0.0, b.strike.hp(b.pipes[k - 2].outF));
+                        const double body = noiseOnly ? 0 : b.chamber.run(hit);
+                        rad += b.expansion * smooth01((thrLP - 0.45) / 0.5) * (0.21 * body - 0.42 * b.packing.hp(rad));
+                    }
+                    if (!noiseOnly) {     // On lift the pumping note softens, but pops still come through.
+                        const double pop = b.popRise * smooth01(5 * b.popTail);
+                        rad -= 0.90 * coast * (1 - pop) * b.closed.hp(rad);
+                    }
                     if (b.flight > 0) { b.path.write(rad); rad = b.path.read(b.flight); }
                     exL += rad * b.panL; exR += rad * b.panR;
                 }
@@ -1540,14 +1636,16 @@ private:
         double impact = 0, force = 0, overrun = 0, release = 0, tap = 0, coastGain = 1;
         bool powered = false, active = false;
         bool bike = false, sprag = false, diesel = false;
-        Biquad rod, airLp, block, bell, cover, mount, head, shell, low; OnePole high, airHp;
-        double clatter = 0, chunk = 0, rap = 0, knock = 0, blow = 0, song = 0, wander = 0, stress = 0, settle = 0, worn = 0, cylinderLoad = 1, compact = 0, heavy = 0;
+        Biquad rod, airLp, block, bell, cover, cradle, mount, head, shell, low; OnePole high, airHp;
+        double clatter = 0, chunk = 0, rap = 0, knock = 0, blow = 0, song = 0, wander = 0, stress = 0, worn = 0, cylinderLoad = 1, compact = 0, heavy = 0;
         double caseSound(double torque, double pickup, Rng& rng) {
-            const double vibration = std::max(0.0, torque / cylinderLoad - 24) / 110;
-            stress += (vibration - stress) * DT * (vibration > stress ? 1000 : 100);
-            settle += (stress - settle) * DT * (stress > settle ? 20 : 1);       // the block rattles on while the revs settle
-            const double shake = std::min(0.3 * stress + 3 * settle, 1.5) * rng.bi();
-            return (0.04 + (bike ? 0.075 : 0.15) * compact) * pickup * (1.4 * mount.run(shake) + 0.8 * head.run(shake));
+            // The case rocks with the crank. Loose parts rattle on the rising edge of each push.
+            const double pulse = std::max(0.0, torque / cylinderLoad - 24);
+            const double push = pulse / (120 + pulse);
+            stress += (push - stress) * DT * 450;
+            const double rattle = std::max(0.0, push - stress) * (1 + 2 * rng.bi());
+            return (0.12 + (bike ? 0.075 : 0.15) * compact) * pickup *
+                   (3.4 * cradle.run(push) + 4.5 * mount.run(rattle) + 1.6 * head.run(rattle));
         }
 
         void engage(const EngineSpec& s, double cold) {
@@ -1566,6 +1664,7 @@ private:
             clatter = s.startClatter; ratio *= 1 - 0.38 * clatter; size *= 1 + 1.2 * clatter;
             rod.bandpass(1530, 40, SR); airHp.set(1100); airLp.lowpass(6000, 0.7, SR);
             shell.bandpass(330 * pitch, 4, SR);
+            cradle.bandpass(115 * pitch, 1.6, SR);
             mount.bandpass(480 * pitch, 5, SR);
             head.bandpass(1500 * pitch, 2, SR);
             sprag = s.spragStart; diesel = s.diesel;
@@ -1717,15 +1816,51 @@ private:
         return cranked = spec.starterDull > 0 ? dullLp.lp(y) : y;
     }
     double starterFree() const { return 33.75 - 10.5 * cold; }           // rad/s, slower when cold
+
+    // Interpolate road height by distance travelled.
+    struct Surface {
+        double phase = 0, a = 0, b = 0;
+        double cross(double step, Rng& rng) {
+            phase += step;
+            if (phase >= 1) { phase -= 1; a = b; b = rng.bi(); }
+            return a + phase * (b - a);
+        }
+    } patches, coarseTexture, fineTexture;
+
+    // Sliding excites the tread. Damping grows with vibration amplitude.
+    struct Tread {
+        double x = 0, v = 0;
+        OnePole wander, flutter;
+        Tread() { wander.set(4); flutter.set(90); }
+        double run(double hz, double slide, Rng& rng) {
+            const double slow = clampd(125 * wander.lp(rng.bi()), -2, 2);
+            const double fast = clampd(32 * flutter.lp(rng.bi()), -2, 2);
+            const double w = 2 * PI * DT * hz * (1 + 0.33 * slide + 0.034 * slow + 0.018 * fast);
+            const double drive = 0.17 * slide - 0.048 + 0.035 * slow + 0.04 * fast;
+            v += w * ((drive - 0.14 * (v * v + x * x)) * v - x + 0.27 * rng.bi());
+            x += w * v;
+            return x;
+        }
+    } skid1, skid2;
+
     double roadSound() {
         if (muteExtras || spec.propeller) return 0;
         const double n = rng.bi(), sp = vel / 40;
         wind = windHp.hp(windLp.lp(n)) * (0.2 + 0.75 * loose) * sp * sp;
-        double y = roadLp.lp(n) * (0.6 + 2.4 * loose) * std::min(1.5, sp) + wind;
-        // Tyres past their grip: scrub plus a wavering squeal.
-        const double over = clampd((std::fabs(slip) - 0.16) * 4, 0, 1) * clampd(std::fabs(wheel - vel) / 2.0, 0, 1);
+        const double patch = 1 + 0.28 * patches.cross(vel * DT / 9, rubber);
+        const double rough = coarseTexture.cross(vel * DT / 0.018, rubber);
+        const double fine = fineTexture.cross(vel * DT / 0.006, rubber);
+        const double roll = 0.088 * roadLp.lp(rough) + 0.060 * belt.run(rough) + 0.029 * tread.run(fine);
+        double y = roll * patch * std::min(1.65, sp * (0.42 + 0.58 * sp)) + wind;
+        const double speed = std::fabs(wheel - vel);
+        const double over = clampd((std::fabs(slip) - 0.16) * 4, 0, 1) * clampd(speed / 3, 0, 1);
         sqEnv += (over - sqEnv) * DT * (over > sqEnv ? 25 : 12);
-        if (sqEnv > 0.002) y += sqEnv * ((sq1.run(n) * 17.0 + sq2.run(n) * 9.0) * spec.squeal + scrubLp.lp(n) * 1.3);
+        if (sqEnv > 0.002) {
+            const double slide = speed / (speed + 6);
+            const double pitch = 1 + 0.16 * (spec.grip - 1);
+            const double squeal = 0.79 * skid1.run(925 * pitch, slide, rubber) + 0.50 * skid2.run(1065 * pitch, slide, rubber);
+            y += sqEnv * (squeal * spec.squeal + scrubLp.lp(n) * 1.15);
+        }
         return y;
     }
 
@@ -1745,7 +1880,12 @@ private:
                 double nz = bovLp.lp(rng.bi()); nz = bovHp.hp(nz);
                 if (spec.bov == Valve::BlowOff) {
                     const double t = 0.55 - bovT;
-                    y += nz * bovAmp * std::exp(-t * 8.5) * (1 - std::exp(-t * 220)) * 0.95;
+                    const double open = smooth01((PATM + boost - pPlenum) / PATM);
+                    // The vent note falls as the trapped charge escapes.
+                    const double jet = spec.boostBar * bovAmp * std::exp(-5.5 * t / std::sqrt(spec.spool));
+                    vent.bandpass(700 + 2250 * jet, 3.5, SR);
+                    const double fade = smooth01(t / 0.01) * smooth01(bovT / 0.10);
+                    y += open * jet * fade * (1.4 * nz + 8 * vent.run(nz));
                 } else {                                                            // compressor surge: "stu-tu-tu"
                     const double t = 0.95 - bovT;
                     bovPhase += (27 - 15 * t) * DT; bovPhase -= std::floor(bovPhase);
