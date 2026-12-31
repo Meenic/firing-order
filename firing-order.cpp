@@ -661,7 +661,7 @@ private:
     // gearbox and clutch
     int    gear = 0, shiftFrom = 0, shiftTo = 0, queued = 0;
     bool   shifting = false, swapped = false, quick = false, locked = false, automatic = false, launchHold = false, stallMode = false;
-    double shiftT = 0, bite = 1, twist = 0, shaftT = 0, autoWait = 0, userHold = 0, matchedT = 0, flatT = 0, launchAssist = 0;
+    double shiftT = 0, bite = 1, twist = 0, shaftT = 0, autoWait = 0, footT = 0, lastGas = 0, tipIn = 0, userHold = 0, matchedT = 0, flatT = 0, launchAssist = 0;
     // car
     double vel = 0, accel = 0, wheel = 0, slip = 0, tyreF = 0, gTop = 1, tcCut = 0, tcHeld = 0, showT = 0;
     bool   tcOn = true;
@@ -913,6 +913,9 @@ private:
             }
         } else if (automatic) automaticShifts();
         bite = travel(bite, biteTo, close, open);
+        // The automatic feeds the gas back in, so the driveline takes up the load without a jolt.
+        tipIn = pedal < tipIn || !automatic || !locked || shifting ? pedal : std::min(pedal, tipIn + DT / 0.5);
+        if (automatic && locked && !shifting) want = tipIn;
 
         // Traction control: closes the throttle a little and drops the odd spark.
         if (tcOn && gear > 0 && !launchHold && pedal > 0.03) {
@@ -923,12 +926,14 @@ private:
         want *= 1 - 0.8 * tcCut;
     }
     void automaticShifts() {
+        // A moving foot says nothing about cruising yet: hold the gear until it settles.
+        if (std::fabs(gasTarget - lastGas) > 0.1) { lastGas = gasTarget; footT = 1.0; } else footT = std::max(0.0, footT - DT);
         if (autoWait > 0) { autoWait -= DT; flatT = 0; return; }
         const double red = spec.redline, r = rpm();
         if (!ignition || r < spec.idle * 0.7) return;
         if (gear == 0) { if (pedal > 0.03) shift(+1); return; }
-        const double up = std::max(spec.idle * 1.8, red * (0.29 + 0.685 * pedal));
-        const double down = red * std::max(0.17 + 0.55 * pedal, brake > 0.1 ? 0.32 + 0.34 * brake : 0.0);
+        const double up = std::max(spec.idle * 1.8, red * (0.29 + 0.685 * (footT > 0 ? 1 : pedal)));
+        const double down = red * std::max(0.17 + 0.43 * pedal, brake > 0.1 ? 0.32 + 0.34 * brake : 0.0);
         // Some cars run out of pull before they reach `up`.
         flatT = pedal > 0.02 && brake < 0.05 && r > red * 0.8 && accel < 0.1 ? flatT + DT : 0;
         if (gear < spec.gears && locked && pedal > 0.02 && (r > up || flatT > 0.5) && std::fabs(slip) < 0.25) shift(+1);
@@ -1539,7 +1544,7 @@ private:
         }
         const double cap = peakTorque * 2.3 * engage * std::sqrt(engage);
         if (cap < 1e-6) { twist = shaftT = 0; return 0; }
-        const double wn = 2 * PI * (3.6 + 0.9 * gear), K = spec.inertia * wn * wn, C = 2 * 0.24 * spec.inertia * wn;
+        const double wn = 2 * PI * (3.6 + 0.9 * gear), K = spec.inertia * wn * wn, C = 2 * (automatic ? 1.0 : 0.24) * spec.inertia * wn;    // an automatic damps the spring
         twist += d * DT;
         double Ts = K * twist + C * d;
         if (std::fabs(Ts) > cap) { Ts = Ts > 0 ? cap : -cap; twist = (Ts - C * d) / K; }
@@ -2392,7 +2397,7 @@ enum Key { KNone = 0, KUp = 1000, KDown, KLeft, KRight };
 
 class Console {
 public:
-    bool gas = false, braking = false, clutch = false;
+    bool gas = false, braking = false, clutch = false, space = false;
     bool realKeys = false;                                           // true once we know the terminal reports key-up
     double gasLevel() const { return gas ? (realKeys || repeating ? 1.0 : 0.35) : 0.0; }
     static bool tooSmall() {                                         // under 80 x 24; false if unknown
@@ -2420,7 +2425,7 @@ public:
         std::vector<int> keys; DWORD n = 0;
         while (GetNumberOfConsoleInputEvents(hin, &n) && n > 0) {
             INPUT_RECORD r; DWORD got = 0; if (!ReadConsoleInputW(hin, &r, 1, &got) || !got) break;
-            if (r.EventType == FOCUS_EVENT && !r.Event.FocusEvent.bSetFocus) gas = braking = clutch = false;
+            if (r.EventType == FOCUS_EVENT && !r.Event.FocusEvent.bSetFocus) gas = braking = clutch = space = false;
             if (r.EventType != KEY_EVENT) continue;
             const auto& k = r.Event.KeyEvent; const bool down = k.bKeyDown != 0; const WORD vk = k.wVirtualKeyCode;
             int code = 0;
@@ -2429,6 +2434,7 @@ public:
             if (vk == 'W' || vk == VK_UP) { gas = down; if (down) keys.push_back('w'); continue; }
             if (vk == 'S' || vk == VK_DOWN) { braking = down; if (down) keys.push_back('s'); continue; }
             if (vk == 'V') { clutch = down; continue; }
+            if (vk == VK_SPACE) space = down;
             if (down && held(vk)) continue;                          // ignore auto-repeat, one press is one action
             if (vk < 256) isDown[vk] = down;
             if (down && code) keys.push_back(code);
@@ -2469,16 +2475,17 @@ private:
             if (now > gasUntil) gas = repeating = false;
             if (now > brakeUntil) braking = false;
             if (now > clutchUntil) clutch = false;
+            if (now > spaceUntil) space = false;
         }
         return keys;
     }
 private:
     using Clock = std::chrono::steady_clock;
-    Clock::time_point gasUntil{}, brakeUntil{}, clutchUntil{}, launchUntil{};
+    Clock::time_point gasUntil{}, brakeUntil{}, clutchUntil{}, spaceUntil{}, launchUntil{};
     std::string in; bool repeating = false;
 
     void sequence(const std::string& p, char end, Clock::time_point now, std::vector<int>& keys) {
-        if (end == 'O' && p.empty()) { gas = braking = clutch = false; return; }   // window lost focus
+        if (end == 'O' && p.empty()) { gas = braking = clutch = space = false; return; }   // window lost focus
         int code = 0, mods = 1, event = 1;
         std::sscanf(p.c_str(), "%d", &code);
         const size_t semi = p.find(';');
@@ -2497,6 +2504,7 @@ private:
             if (on && k == 'w') repeating = true;
             until = now + std::chrono::milliseconds(on ? 140 : 560); on = true;
         };
+        if (k == ' ') pedalKey(space, spaceUntil);
         if (k == 'w') pedalKey(gas, gasUntil);
         else if (k == 's') pedalKey(braking, brakeUntil);
         else if (k == 'v') { pedalKey(clutch, clutchUntil); return; }
@@ -2793,7 +2801,7 @@ static int runInteractive() {
             if (k == 'q' || k == 3) g_quit = true;
             else if (k == 'w' || k == 's') { if (autoOn) { autoOn = false; say("Auto-drive off, you have the pedals"); } latched = 0; }
             else if (k >= '0' && k <= '9') { latched = k == '0' ? 0 : (k - '0') / 9.0; autoOn = false; }
-            else if (k == ' ') { blip = 0.22; autoOn = false; }
+            else if (k == ' ') { blip = 0.22; autoOn = false; }                             // held in gear, it is the gas pedal
             else if (k == KRight || k == 'n') want = (current + 1) % static_cast<int>(specs.size());
             else if (k == KLeft || k == 'p')  want = (current + static_cast<int>(specs.size()) - 1) % static_cast<int>(specs.size());
             else if (k == 'x') { std::lock_guard<std::mutex> l(mx); cmdShift = 1; }
@@ -2838,7 +2846,7 @@ static int runInteractive() {
             auto e = std::make_unique<Engine>(specs[current]); e->setCold(0); e->start();     // K plays the cold start
             std::lock_guard<std::mutex> l(mx); incoming = std::move(e);
         }
-        thrCmd = std::max({con.gasLevel(), padGas, latched, blip > 0 ? 0.85 : 0.0, launch ? 1.0 : 0.0});
+        thrCmd = std::max({con.gasLevel(), padGas, latched, blip > 0 ? 0.85 : 0.0, con.space && (t.gear > 0 || autoGear) ? 1.0 : 0.0, launch ? 1.0 : 0.0});
         brakeCmd = std::max(con.braking || launch ? 0.85 : 0.0, padBrake);
         clutchCmd = std::max(con.clutch ? 1.0 : 0.0, pad.clutch());
         if (tooFast.exchange(false)) say("Too fast for that gear: it would over-rev the engine");
