@@ -6,6 +6,7 @@ file(GLOB files ${root}/engines/*.inc)
 foreach(file IN LISTS files)
   get_filename_component(id ${file} NAME_WLE)
   file(READ ${file} text)
+  string(REGEX REPLACE "^[^\t-~]+" "" text "${text}")    # a byte order mark would end up mid-file
   string(APPEND engines "    id = \"${id}\";\n${text}\n")
 endforeach()
 

@@ -26,7 +26,8 @@
 //  RUN
 //    firing-order                              interactive, live sound
 //    firing-order --list                       list the engines
-//    firing-order --render 3 out.wav 30        render engine 3 to a WAV, 30 seconds
+//    firing-order --ids                        list their ids
+//    firing-order --render 3 out.wav 30        render engine 3 (number or id) to a WAV, 30 seconds
 //    firing-order --render-all folder 30       render every engine
 //
 //    firing-order --test                       check every engine on this computer
@@ -2990,10 +2991,30 @@ static bool holdTest(const EngineSpec& s) {
     return finite && std::fabs(last - to) < 0.001 * to && step < 1.5 * (to - from) / (60 * 20);
 }
 
+// What is wrong with an engine that could crash or confuse the program, or nullptr.
+static const char* mistake(const EngineSpec& s) {
+    if (s.name.empty() || s.name.size() > 20) return "the name must have 1 to 20 characters";
+    if (s.cyl.empty()) return "no cylinders";
+    if (s.exhaust.empty()) return "no exhaust pipes";
+    int headers = 0;
+    for (const CylSpec& c : s.cyl) {
+        if (c.bank < 0) return "a bank is below 0";
+        if (c.header > headers) return "a header number skips one: count them 0, 1, 2";
+        if (c.header < 0 || c.header == headers) ++headers;
+    }
+    if (s.litres <= 0) return "litres must be above 0";
+    if (s.compression <= 1) return "compression must be above 1";
+    if (s.idle >= s.redline) return "idle must be below redline";
+    return nullptr;
+}
+
 // Runs every engine through a start, an idle and full throttle, and checks the results.
 static int selfTest(const std::vector<EngineSpec>& specs) {
     int failed = 0;
     for (const EngineSpec& s : specs) {
+        const char* wrong = mistake(s);
+        for (const EngineSpec& o : specs) if (!wrong && &o != &s && o.name == s.name) wrong = "another engine has the same name";
+        if (wrong) { ++failed; std::printf("FAIL engines/%s.inc: %s\n", s.id.c_str(), wrong); continue; }
         Engine e(s); Studio st; e.start();
         std::vector<float> buf(512 * 2);
         double idle = 0, top = 0, power = 0; int idleBlocks = 0; bool finite = true;
@@ -3028,7 +3049,8 @@ static bool number(const char* a, const char* digits, double lo, double hi, doub
 static int usage(int code) {
     std::puts("firing-order                                   live, interactive\n"
               "firing-order --list                            list the engines\n"
-              "firing-order --render <n> <file.wav> [sec] [mic]    write one engine (mic: 0 outside, 1 engine bay, 2 cabin)\n"
+              "firing-order --ids                             list their ids\n"
+              "firing-order --render <n|id> <file.wav> [sec] [mic]  write one engine (mic: 0 outside, 1 engine bay, 2 cabin)\n"
               "firing-order --render-all <folder> [sec]       write every engine\n"
               "firing-order --test                            check every engine on this computer\n"
               "firing-order --version");
@@ -3049,16 +3071,23 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < specs.size(); ++i) std::printf("%2zu  %-22s %s\n", i + 1, specs[i].name.c_str(), specs[i].blurb.c_str());
         return 0;
     }
+    if (cmd == "--ids") {
+        for (size_t i = 0; i < specs.size(); ++i) std::printf("%2zu  %-22s %s\n", i + 1, specs[i].id.c_str(), specs[i].name.c_str());
+        return 0;
+    }
     auto badSeconds = [](const char* a, double& sec) {
         if (number(a, "0123456789.", 0.5, 3600, sec)) return false;
         std::fprintf(stderr, "Seconds must be 0.5 to 3600\n"); return true;
     };
     if ((cmd == "--render" || cmd == "--trace") && argc >= 4) {
         double n = 0, sec = 30, mic = 0;
-        if (!number(argv[2], "0123456789", 1, static_cast<double>(specs.size()), n)) { std::fprintf(stderr, "Engine number must be 1 to %zu\n", specs.size()); return 1; }
+        size_t i = 0;                                                        // a number from --list, or an id
+        if (number(argv[2], "0123456789", 1, static_cast<double>(specs.size()), n)) i = static_cast<size_t>(n) - 1;
+        else while (i < specs.size() && specs[i].id != argv[2]) ++i;
+        if (i == specs.size()) { std::fprintf(stderr, "No engine '%s'. Use a number from 1 to %zu, or an id from --ids\n", argv[2], specs.size()); return 1; }
         if (argc > 4 && badSeconds(argv[4], sec)) return 1;
         if (argc > 5 && !number(argv[5], "0123456789", 0, 2, mic)) { std::fprintf(stderr, "Mic must be 0 to 2\n"); return 1; }
-        return renderFile(specs[static_cast<size_t>(n) - 1], argv[3], sec, static_cast<int>(mic), cmd == "--trace") ? 0 : 1;
+        return renderFile(specs[i], argv[3], sec, static_cast<int>(mic), cmd == "--trace") ? 0 : 1;
     }
     if (cmd == "--render-all" && argc >= 3) {
         double sec = 30;

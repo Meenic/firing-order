@@ -44,7 +44,7 @@ Always:
 When the sound code changes:
 
 - Engines that were not meant to change must sound exactly the same. Build `main`
-  and the branch on one computer with one compiler, run `--render <n> out.wav 6`
+  and the branch on one computer with one compiler, run `--render <id> out.wav 6`
   with both, and compare the files byte for byte.
 - AI tools can't hear. Measure what you can, then give a person a WAV to listen to.
   The owner has the final say on the sound.
@@ -56,8 +56,8 @@ When the dashboard or keys change, run it live and check that it still fits in
 
 - Add one file to `engines/`. Nothing else needs a change: the build finds it, and the
   README only names a few examples.
-- The file name is the engine's id: `a-z`, `0-9`, dots and dashes. It never changes after
-  a release, even if the engine gets a new name.
+- The file name is the engine's id: `a-z`, `0-9`, dots and dashes, not only
+  digits. It never changes after a release, even if the engine gets a new name.
 - New engines come last, sorted by id. The owner sorts them into `order` in
   `makeEngines()` before a release: favourites on page 1, then cars, bikes and the rest.
   This changes engine numbers, but not ids.
