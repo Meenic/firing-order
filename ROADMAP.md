@@ -9,9 +9,9 @@ What comes next, in order. This is a hobby project, so there are no dates.
 - [ ] Pull requests get WAV files of new and changed engines, before and after
 - [x] More natural light throttle, lift-offs, tyres and cold starts
 - [x] More natural turbos and exhausts
-- [ ] Less hiss and wind noise while driving
-- [ ] Smoother changes as the throttle opens
-- [ ] More character in the mechanical sounds, pops and rattles
+- [x] Less hiss and wind noise while driving
+- [x] Smoother changes as the throttle opens
+- [x] More character in the mechanical sounds, pops and rattles
 
 ## v2.0: play it in a browser
 

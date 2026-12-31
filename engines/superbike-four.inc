@@ -10,5 +10,5 @@ add("Superbike Four", "1.0 L, 14,000 rpm, race can", [](EngineSpec& s) {
     s.steep = 1.25; s.topRasp = 0; s.airHz = 7800; s.idleHiss = 0.65; s.deep = 0.1; s.crackle = 0.45; s.runnerLen = 0.15; s.plenum = 2.2; s.ductLen = 0.3;
     s.inLevel = 0.45; s.mechLevel = 0.18; s.chatter = 0.03; s.mass = 270; s.vmax = 299; s.gears = 6; s.spread = 2.6; s.shiftTime = 0.055;
     s.block = {{1300, 2700, 4800}};
-    s.grip = 1.00; s.squeal = 0.7; s.pedalTime = 0.13;
+    s.grip = 1.00; s.tcRetard = 36; s.squeal = 0.7; s.pedalTime = 0.13;
 });

@@ -290,7 +290,7 @@ struct EngineSpec {
     double boostBar = 0, spool = 1.0, whistle = 1.0;
     Valve  bov = Valve::None;
 
-    bool   plain = false;                        // the plain mix: steady hiss and wind, no extra knock or variation
+    bool   plain = false;                        // the plain mix: steady engine hiss, no extra knock or variation
     double bare = 0;                             // 1 = open headers: full gas lets all the hiss and wind through
     double crackle = 0.0;                        // pops on the overrun, 0..1
     double brakeCrackle = 1;                     // share of it left when braking
@@ -303,6 +303,7 @@ struct EngineSpec {
     int    gears = 6;
     double spread = 4.2, shiftTime = 0.22;       // first-to-top ratio spread; under 0.1 s = quick-shift
     double grip = 0.9;                           // tyre grip through the driven wheels, in g
+    double tcRetard = 0;                         // most the traction control delays the spark, degrees
     double squeal = 1.0;                         // tyre noise (0 on dirt)
     double pedalTime = 0.20;                     // seconds for the foot to push the gas right down
     bool   propeller = false;                    // propeller load instead of a car
@@ -515,6 +516,9 @@ public:
                 exL += shellMix * shellL.run(l, exL);
                 exR += shellMix * shellR.run(r, exR);
             }
+            const double blend = std::min(1.0, cruise + shellMix);
+            exL = pulseL.openUp(exL, blend);
+            exR = pulseR.openUp(exR, blend);
         }
         in = in * gIn * spec.inLevel + blowerSound();
         if (spec.propeller) { double p = propSound(); exL += p; exR += p; }
@@ -532,11 +536,12 @@ private:
         static constexpr double maxGap = SR * 0.04;
         Delay past;
         Biquad mid, rolloff;
-        OnePole tone, total, change;
+        OnePole tone, total, change, body, edge, recent;
         ExhaustPulse() {
             past.init(maxGap);
             mid.bandpass(330, 0.68, SR); rolloff.lowpass(1000, 0.73, SR);
             tone.set(750); total.set(6); change.set(6);
+            body.set(145); edge.set(16); recent.set(0.16);
         }
         double run(double x, double gap, double mix) {
             const double v = rolloff.run(mid.run(x));
@@ -545,6 +550,13 @@ private:
             const double power = total.lp(v * v), variation = change.lp(delta * delta);
             const double lift = 11 * power / (power + 3 * variation + 0.0002);  // less when already uneven
             return x + mix * (lift * delta - 0.40 * tone.hp(x));
+        }
+        // Let the upper harmonics build over several firing cycles.
+        double openUp(double x, double mix) {
+            const double high = body.hp(x);
+            const double now = edge.lp(high * high);
+            const double pastLevel = recent.lp(now);
+            return x - mix * high * smooth01((now - pastLevel) / (now + 0.001));
         }
     } pulseL, pulseR;
     double bankAngle = 0, cruise = 0, recentCruise = 0, coast = 0;
@@ -668,7 +680,7 @@ private:
     double bovPhase = 0, bovT = 0, bovAmp = 0, lastThr = 0;
     Biquad vent;
     double phTurbo = 0, phBlower = 0, phGear = 0, phProp = 0;
-    OnePole bovLp, bovHp, propLp, propHp, whLp, roadLp, windLp, windHp, scrubLp;
+    OnePole bovLp, bovHp, propLp, propHp, whLp, roadLp, windLp, windHp, scrubLp, scuffLp;
     Rng rubber{0x353ac8e5u};
     Biquad belt, tread;
     double sqEnv = 0, clunk = 0;
@@ -680,6 +692,8 @@ private:
     Biquad cheeks;
 
     Biquad res[3];
+    double rotorLoad = 0;
+    Biquad housing;
     double cranked = 0, breath = 0; OnePole dullLp;                    // see starterSound()
     Rng chain{0x5bd1e995u}; double link = 0; Biquad links[2];
     double clink = 0; Biquad basket[3];           // see clutchRattle()
@@ -779,6 +793,7 @@ private:
         exDull = inDull = lpCoef(1200); exBright = lpCoef(3200); inBright = lpCoef(3500);
 
         for (int i = 0; i < 3; ++i) res[i].bandpass(spec.block[i], i == 0 ? 2.2 : 3.0, SR);
+        if (spec.kind == Kind::Rotary) housing.bandpass(0.45 * spec.block[0], 1.0, SR);
         if (spec.pumpInjector) { head.bandpass(690, 1.1, SR); needle.bandpass(2150, 1.4, SR); }
         grit.s ^= static_cast<uint32_t>(spec.redline * 977 + spec.litres * 1e5);       // no two starters share their noise
         rubber.s += 2 * static_cast<uint32_t>(spec.mass * 113 + spec.grip * 1000);
@@ -795,7 +810,7 @@ private:
             a.split.set(490, RATE); a.cut.set(38, RATE); a.sway.set(1.6, RATE);
             a.high.set(350, RATE); a.edge1.set(710, RATE); a.edge2.set(1500, RATE);
         }
-        roadLp.set(135); windLp.set(900); windHp.set(250); scrubLp.set(1250);
+        roadLp.set(135); windLp.set(900); windHp.set(250); scrubLp.set(1250); scuffLp.set(220);
         sway.set(2.5); soft.set(2600); wet.set(3500); cheeks.bandpass(250, 1.1, SR);
         belt.bandpass(215, 1.6, SR); tread.bandpass(920, 0.85, SR);
 
@@ -1068,7 +1083,9 @@ private:
         const double vary = spec.kind == Kind::Rotary ? 0 : 0.14 * least;              // more would stall the Rotary
         eff = 1 - 0.45 * dil + (std::max(vary, spec.burnVar * steady * 1.4) + 0.16 * dil + 0.10 * cold) * luck;
         bool cough = false;                                              // a cold misfire, too weak to pop
-        bool fire = spark && !(rng.uni() < (dil - 0.62) * 0.9) && !(rng.uni() < tcCut * 0.5)
+        // Once rolling, delay ignition before dropping sparks.
+        const double timed = std::min(tcCut, spec.tcRetard / 90) * smooth01((vel - 3) / 3);
+        bool fire = spark && !(rng.uni() < (dil - 0.62) * 0.9) && !(rng.uni() < (tcCut - timed) * 0.5)
                     && !(cough = startT >= 0 && rng.uni() < 0.55 * (1 - catching) + 0.05 * cold);
 
         if (fire && fuelCut > 0) {
@@ -1088,7 +1105,7 @@ private:
         }
         double adv = 9 + 17 * n + 6 * (1 - clampd(pPlenum / PATM, 0, 1)) - 6 * dil;
         if (spec.boostBar > 0) adv -= 5 * boost / (spec.boostBar * 1e5);
-        c.burnStart = -adv + late - 7 * least * luck;                                  // a weak burn is also a late one
+        c.burnStart = -adv + 90 * timed + late - 7 * least * luck;                     // a weak burn is also a late one
         c.burnDur = spec.burnDur * (1 + 0.55 * dil) * (1 + 0.08 * steady * rng.gauss());
         c.burning = true; c.xb = 0;
         c.mf *= 0.02;                                                    // burnt: no longer fresh mixture
@@ -1129,6 +1146,11 @@ private:
         const double P0 = c.P, r = (Vn - c.V) / Vn;
         c.P *= 1 - GAM * r + 0.5 * GAM * (GAM - 1) * r * r;
         double dq = burnHeat(c, ph);
+        if (spec.kind == Kind::Rotary && !muteExtras && dq > 0) {
+            // Three faces share a port. Opposite ends load the housing in opposite directions.
+            const double arm = 2.0 * c.header + 1 - headers.size();
+            rotorLoad += arm * (GAM - 1) * dq / Vn;
+        }
         c.T = c.P * Vn / (c.m * RGAS);
         const double hA = 1500 * pistonA * (0.25 + c.P * 4e-7) * (0.4 + omega * 2.2e-3);
         dq -= hA * (c.T - 460) * DT * 2.2 * spec.walls;
@@ -1592,6 +1614,13 @@ private:
         double y = ring + res[0].run(ex) * 1.2 + res[1].run(ex) + res[2].run(ex) * 0.8;
         mech = mechLp.lp(y) * gMech * spec.mechLevel;
         if (muteExtras) return;
+        if (spec.kind == Kind::Rotary) {
+            const double rise = rotorLoad / (PATM * DT * std::max(omega, 100.0) * headers.size());
+            rotorLoad = 0;
+            const double vibration = housing.run(rise);
+            const double light = ease * (1 - smooth01((pedal - 0.20) / 0.30)) * (1 - fuelCut);
+            mech += 10 * spec.mechLevel * light * vibration / (2 + std::fabs(vibration));
+        }
         if (spec.pumpInjector) {
             // Shorter strikes at high revs, or they run together into a hiss.
             const double gap = 30 / std::max(rpm(), 300.0);                 // seconds between strikes
@@ -1855,7 +1884,10 @@ private:
         const double patch = 1 + 0.28 * patches.cross(vel * DT / 9, rubber);
         const double rough = coarseTexture.cross(vel * DT / 0.018, rubber);
         const double fine = fineTexture.cross(vel * DT / 0.006, rubber);
-        const double roll = 0.088 * roadLp.lp(rough) + 0.060 * belt.run(rough) + 0.029 * tread.run(fine);
+        // At low speed under braking, tread scuff takes over from the fine road texture.
+        const double scuff = brake * smooth01((15 - vel) / 7);
+        const double contact = fine + scuff * (4 * scuffLp.lp(n) - fine);
+        const double roll = 0.088 * roadLp.lp(rough) + 0.060 * belt.run(rough) + 0.029 * tread.run(contact);
         double y = roll * patch * std::min(1.65, sp * (0.42 + 0.58 * sp)) + wind;
         const double speed = std::fabs(wheel - vel);
         const double over = clampd((std::fabs(slip) - 0.16) * 4, 0, 1) * clampd(speed / 3, 0, 1);
@@ -2030,7 +2062,7 @@ public:
         const int m = mic.load();
         const double vol = volume.load(), power = -0.55 * levelControl.load();
         const double roadLevel = m == 0 ? 0.6 : m == 1 ? 0.3 : 0.8;
-        const bool stereoWind = !e.spec.plain && !e.spec.propeller && !e.spec.flap;
+        const bool stereoWind = !e.spec.propeller && !e.spec.flap;
         e.inCabin = m == static_cast<int>(Mic::Cabin);
         for (int n = 0; n < frames; ++n) {
             for (int k = 0; k < 2; ++k) {
