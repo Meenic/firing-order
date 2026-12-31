@@ -113,7 +113,7 @@ Run `./firing-order --list` to see them all.
 
 ### Add your own engine
 
-Copy an entry in `makeEngines()` in `firing-order.cpp` and change the numbers: firing order, displacement, pipe lengths, redline and so on. Loudness sets itself.
+Copy a file in [`engines/`](engines), change the numbers and build again: firing order, displacement, pipe lengths, redline and so on. The build finds the new file, and loudness sets itself.
 
 Want it in the project? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -131,7 +131,7 @@ So the V8 burble comes from its firing order, and the boxer rumble from headers 
 
 ## Building from source
 
-It is one source file.
+`firing-order.cpp` is the program, and every engine is a file in [`engines/`](engines). CMake puts them together.
 
 ### CMake (any system)
 
@@ -142,29 +142,35 @@ cmake --build build --config Release
 
 The program goes in `build/`, or in `build\Release\` with Visual Studio.
 
-### Linux
+### One file, without CMake
+
+The latest release also has the whole program as one file: [`firing-order.cpp`](https://github.com/Meenic/firing-order/releases/latest/download/firing-order.cpp). Download it and run one command.
+
+Until v1.5.0, `firing-order.cpp` in the repository was that file. Now it needs the engines, so it no longer builds on its own. To make the single file from your own copy, run `cmake -P single-file.cmake`. It goes in `build/`.
+
+#### Linux
 
 ```shell
 g++ -O2 -std=c++17 firing-order.cpp -o firing-order -pthread -ldl
 ```
 
-### macOS
+#### macOS
 
 ```shell
 clang++ -O2 -std=c++17 firing-order.cpp -o firing-order -framework AudioToolbox
 ```
 
-### Windows (Visual Studio developer prompt)
+#### Windows (Visual Studio developer prompt)
 
 ```shell
 cl /O2 /std:c++17 /EHsc /utf-8 firing-order.cpp
 ```
 
-The direct commands put the program in the current folder. Keep optimisation on: an unoptimised build may be too slow for live sound. Run `./firing-order --test` to check every engine on your computer.
+These commands put the program in the current folder. Keep optimisation on: an unoptimised build may be too slow for live sound. Run `./firing-order --test` to check every engine on your computer.
 
 ## Use as a library
 
-A game can include the simulation and drive an engine with its own car. Nothing here opens a window or a sound device: you ask for samples when you need them.
+A game can include the simulation and drive an engine with its own car. Nothing here opens a window or a sound device: you ask for samples when you need them. Use the [single file](#one-file-without-cmake).
 
 ```cpp
 #define FIRING_ORDER_NO_APP
@@ -183,6 +189,7 @@ void audioCallback(float* stereo, int frames) {
 }
 ```
 
+- Each engine has an `id` that never changes, such as `muscle-v8`. Its name and place in the list can change, so find it by `id`.
 - `hold()` and `render()` use no locks and no memory allocation. Call everything on `Engine` from the audio thread.
 - The glide hides the steps between your updates. Set it to the time between two of them, or a bit more.
 - `click()` plays a gear going in, and `setFiring()` makes a cylinder misfire.
