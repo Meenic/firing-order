@@ -5,7 +5,7 @@ What comes next, in order. This is a hobby project, so there are no dates.
 ## v1.6: easier to add engines, and a better sound
 
 - [x] One file per engine, and the whole program as one file in each release
-- [ ] Pick an engine by its id, list engines as JSON, and explain mistakes in an engine
+- [x] Pick an engine by its id, and explain mistakes in an engine
 - [ ] Pull requests get WAV files of new and changed engines, before and after
 - [x] More natural light throttle, lift-offs, tyres and cold starts
 - [x] More natural turbos and exhausts
@@ -23,6 +23,7 @@ What comes next, in order. This is a hobby project, so there are no dates.
 
 - GPS mode: the engine follows the speed of a real car. Needs the browser version.
 - Engines loaded from a file, so adding one needs no compiler.
+- List engines as JSON, once something needs it.
 - Quarter-mile timing.
 - A dyno mode.
 - Picking an engine by its number.

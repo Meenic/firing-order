@@ -48,6 +48,8 @@ Press `G` for the automatic gearbox and hold `W`, or press `A` and let it drive 
 ./firing-order --render-all sounds 30       # every engine
 ```
 
+An engine's id works in place of its number, like `--render nissan-350z z.wav 30`. Numbers can change between releases, ids don't. `./firing-order --ids` lists them.
+
 ### Test the engines
 
 ```shell
@@ -113,7 +115,7 @@ Run `./firing-order --list` to see them all.
 
 ### Add your own engine
 
-Copy a file in [`engines/`](engines), change the numbers and build again: firing order, displacement, pipe lengths, redline and so on. The build finds the new file, and loudness sets itself.
+Copy a file in [`engines/`](engines), change the numbers and build again: firing order, displacement, pipe lengths, redline and so on. The build finds the new file, and loudness sets itself. The file's name is the engine's id. The build and `./firing-order --test` catch common mistakes.
 
 Want it in the project? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
