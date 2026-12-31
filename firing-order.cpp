@@ -2255,7 +2255,7 @@ private:
 
 [[maybe_unused]] static bool renderFile(const EngineSpec& spec, const std::string& path, double seconds, int mic = 0, bool log = false) {
     Engine e(spec); Studio st; AutoDriver d; WavWriter w;
-    st.mic = mic; st.volume = 0.8;
+    st.mic = mic; st.volume = 0.9;
     if (!w.open(path)) { std::fprintf(stderr, "Cannot write %s\n", path.c_str()); return false; }
     e.start();
     const int block = 256; std::vector<float> buf(block * 2);
