@@ -1002,7 +1002,7 @@ private:
         else             { thr = clampd(thrLP, 0, 1); idleAir = clampd(idleTrim + 0.012 * err - 0.002 * rateLP, 0, 0.12); }
         if (firstFuel) thr = std::max(thr, clampd(1.3 - 1.17 * r / spec.idle, 0.16, 0.7));      // full fuel first, eased down on the way to idle
         idleSpark = (r < spec.idle * 1.5 || settling) && thr < 0.05 ? clampd(1 + 2.5 * err, startT >= 0 ? 0.15 : 0.45, 1.25) : 1;
-        plate = ignition ? std::min(1.0, plate + DT / 0.15) : 0;        // opening it in one step clicks
+        plate = ignition ? std::min(1.0, plate + DT / 0.15) : std::max(0.0, plate - DT / 0.08);     // moving it in one step clicks
         thr *= plate; idleAir *= plate;
         if (spec.reductionStart && startT >= 0) {
             const double opening = smooth01(startT / 0.50);
@@ -1098,7 +1098,7 @@ private:
             else if (rng.uni() < fuelCut) { banks[c.s.bank].fuel += c.mf * crackle * 0.6; return; }
         }
         if (!fire || !c.fires) {
-            if (startT < 0 || (startT > 0 && thrLP > 0.05 && !cough)) banks[c.s.bank].fuel += c.mf * (0.25 + spec.crackle);        // unburnt mixture leaves
+            if (ignition && (startT < 0 || (startT > 0 && thrLP > 0.05 && !cough))) banks[c.s.bank].fuel += c.mf * (0.25 + spec.crackle);       // unburnt mixture leaves; switched off, there is no fuel
             return;
         }
         c.Q = c.mf * fuelMix * clampd(eff, 0.1, 1.25) * c.trim * idleSpark;
@@ -1484,7 +1484,7 @@ private:
         if (b.popEnv < 0.02) {
             const double unit = Vd * 1.2;
             const double f = b.fuel / unit;
-            if (f > 0.15 && heat > 0.12 && rng.uni() < DT * std::min(f, 6.0) * 7.0 * (0.15 + spec.crackle)) {
+            if (ignition && f > 0.15 && heat > 0.12 && rng.uni() < DT * std::min(f, 6.0) * 7.0 * (0.15 + spec.crackle)) {     // nothing new lights once switched off
                 b.popAmp = std::min(f, 4.0) * (0.25 + rng.uni()) * unit * 55000;
                 b.popEnv = b.popTail = 1; b.popRise = 0; b.popTau = 0.0010 + 0.0022 * rng.uni();
                 b.fuel *= 0.35;
