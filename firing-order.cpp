@@ -383,7 +383,7 @@ public:
         beginShift(to);
         return Shift::Ok;
     }
-    Shift userShift(int dir) { userHold = 2.5; return shift(dir); }     // the automatic leaves the driver's choice alone for a bit
+    Shift userShift(int dir) { const Shift s = shift(dir); if (s == Shift::Ok) userHold = 2.5; return s; }     // the automatic leaves the driver's choice alone for a bit
     void neutral() { if (gear || shifting) { queued = 0; beginShift(0); } }
     double gearRpm(int g) const { return wheel * ratio(g) * 60 / (2 * PI); }              // rpm the wheels would ask for
 
