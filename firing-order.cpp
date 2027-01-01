@@ -2509,6 +2509,7 @@ private:
     // Modern terminals (kitty, Ghostty, WezTerm, foot, iTerm2, recent others) can report when
     // a key is let go; we ask for that. Older ones only repeat a held key, so there the first
     // press is held until repeat begins, and the pedal lifts soon after the repeats stop.
+    // macOS can tell us if the key is still down, so there the repeat delay does not matter.
     std::vector<int> poll() {
         std::vector<int> keys; char b[256]; ssize_t n;
         while ((n = read(0, b, sizeof b)) > 0) in.append(b, static_cast<size_t>(n));
@@ -2527,6 +2528,11 @@ private:
         }
         in.erase(0, i);
         if (!realKeys) {
+            const auto soon = now + std::chrono::milliseconds(140);
+            if (gas && (physical(13) || physical(126))) { gasUntil = soon; repeating = true; }      // W, up
+            if (braking && (physical(1) || physical(125))) brakeUntil = soon;                       // S, down
+            if (clutch && physical(9)) clutchUntil = soon;                                          // V
+            if (now < launchUntil && physical(11)) launchUntil = now + std::chrono::milliseconds(200);   // B
             if (now > gasUntil) gas = repeating = false;
             if (now > brakeUntil) braking = false;
             if (now > clutchUntil) clutch = false;
@@ -2538,6 +2544,16 @@ private:
     Clock::time_point gasUntil{}, brakeUntil{}, clutchUntil{}, launchUntil{};
     std::string in; bool repeating = false;
 
+    // Is this key down on the keyboard itself? Takes a macOS key code; always false elsewhere and over SSH.
+    static bool physical([[maybe_unused]] int code) {
+#if defined(__APPLE__)
+        static const auto down = reinterpret_cast<bool (*)(int32_t, uint16_t)>(dlsym(
+            dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", RTLD_NOW), "CGEventSourceKeyState"));
+        return down && down(0 /* this login session */, static_cast<uint16_t>(code));
+#else
+        return false;
+#endif
+    }
     void sequence(const std::string& p, char end, Clock::time_point now, std::vector<int>& keys) {
         if (end == 'O' && p.empty()) { gas = braking = clutch = space = false; return; }   // window lost focus
         int code = 0, mods = 1, event = 1;
