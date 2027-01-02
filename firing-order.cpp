@@ -678,6 +678,7 @@ private:
     double shiftT = 0, bite = 1, twist = 0, shaftT = 0, autoWait = 0, footT = 0, lastGas = 0, tipIn = 0, userHold = 0, matchedT = 0, flatT = 0, launchAssist = 0;
     // car
     double vel = 0, accel = 0, wheel = 0, slip = 0, tyreF = 0, gTop = 1, tcCut = 0, tcHeld = 0, showT = 0;
+    std::vector<double> ratios;                 // gear ratios, worked out once in build()
     bool   tcOn = true;
     double bovPhase = 0, bovT = 0, bovAmp = 0, lastThr = 0;
     Biquad vent;
@@ -824,6 +825,8 @@ private:
         rushRef = exFlowRef / 0.42 * 0.7 * (1 + spec.boostBar);
         calm = plain ? 1 : 0.20;
         gTop = spec.redline * 2 * PI / 60 / (spec.vmax / 3.6);
+        ratios.assign(spec.gears + 1, 0.0);
+        for (int g = 1; g <= spec.gears; ++g) ratios[g] = gearRatio(g);
     }
 
     // Run on a virtual dyno for a moment and set each microphone to the same level,
@@ -1524,8 +1527,8 @@ private:
     }
 
     // ---- crankshaft, clutch, gearbox, car -----------------------------------------------
-    double ratio(int g) const {
-        if (g <= 0) return 0;
+    double ratio(int g) const { return g > 0 && g <= spec.gears ? ratios[g] : 0; }     // asked for every step, so from a table
+    double gearRatio(int g) const {
         if (spec.gears == 1) return gTop;
         double u = static_cast<double>(spec.gears - g) / (spec.gears - 1);
         return gTop * std::pow(spec.spread, std::pow(u, 1.12));
