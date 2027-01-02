@@ -230,6 +230,7 @@ static inline double valveFlow(double Pc, double Tc, double V, double Pp, double
 enum class Kind  { FourStroke, TwoStroke, Rotary };
 enum class Blown { None, Turbo, Roots };
 enum class Valve { None, BlowOff, Flutter };
+enum class Limiter { SparkCut, FuelCut, HardCut };
 
 struct CylSpec  { double fireDeg; int bank; double headerLen; int header; }; // header -1 = its own
 struct PipeSpec { double len, dia, lossHz, gain; };                          // metres, metres, Hz, 0..1
@@ -310,6 +311,8 @@ struct EngineSpec {
     double pedalTime = 0.20;                     // seconds for the foot to push the gas right down
     bool   propeller = false;                    // propeller load instead of a car
     double propGear = 1.0; int propBlades = 3; double propLevel = 0.5;
+    bool   autoBlip = false;                     // sport downshifts: blip only with the clutch open
+    Limiter limiter = Limiter::SparkCut;
 };
 
 // =============================================================================
@@ -904,10 +907,11 @@ private:
             shiftT += DT;
             const double S = spec.shiftTime, idleW = spec.idle * 2 * PI / 60, redW = spec.redline * 2 * PI / 60;
             const double wt = std::max(wheel * ratio(shiftTo), idleW);                     // crank speed the new gear needs
+            const bool sport = spec.autoBlip && shiftTo < shiftFrom;
             if (shiftTo == 0) {                                                            // out of gear
                 biteTo = 0; open = 0.025;
                 if (bite < 0.05 || gear == 0) { swapGear(); bite = 1; locked = false; finishShift(); }
-            } else if (quick) {                                                            // sequential / dual clutch, foot stays down
+            } else if (quick && !sport) {                                                  // sequential / dual clutch, foot stays down
                 cutSpark = !(swapped && omega < wt * 1.05) && shiftT < S * 1.2 + 0.15;
                 open = S * 0.3; close = S * 0.6;
                 biteTo = swapped ? 1 : 0;
@@ -921,13 +925,26 @@ private:
                 if (swapped && bite > 0.99) finishShift();
             } else {                                                                       // down: blip the gas to match revs
                 if (!swapped && bite < 0.05 && shiftT > S * 0.5) { swapGear(); locked = wt > idleW * 1.1; bite = 0; }
-                const double ahead = omega + alpha * 0.050;                                 // where the revs are heading
-                if (std::fabs(omega - wt) < 0.030 * redW) matchedT += DT;
-                const bool ready = swapped && (matchedT > 0.012 || shiftT > S + 0.50);
-                biteTo = ready ? 1 : 0; close = 0.10;
-                const double blip = clampd(9.0 * (wt * 1.01 - ahead) / redW + 0.05, 0, 0.95);
-                want = ready ? std::max(pedal * smooth01((bite - 0.2) / 0.6), blip * (1 - bite) * 0.4) : blip;
-                if (ready && bite > 0.99) finishShift();
+                if (sport) {
+                    open = std::min(open, S * 0.3); close = std::min(close, S * 0.75);
+                    const double gap = std::min(wt, redW * 0.99) - omega;
+                    const bool ready = swapped && (bite > 0 || wt <= idleW || std::fabs(gap) < 0.01 * redW || shiftT > S + 0.50);
+                    biteTo = ready ? 1 : 0;
+                    if (ready) want = pedal * smooth01((bite - 0.2) / 0.6);
+                    else if (bite == 0 && wt > idleW && gap > 0) {
+                        // Lift early to allow for the charge already in the runners.
+                        const double rise = 0.038 * std::max(0.0, alpha);
+                        want = clampd((14 * (gap - rise) + 0.2 * wt) / redW, 0, 1);
+                    } else want = 0;
+                } else {
+                    const double ahead = omega + alpha * 0.050;                             // where the revs are heading
+                    if (std::fabs(omega - wt) < 0.030 * redW) matchedT += DT;
+                    const bool ready = swapped && (matchedT > 0.012 || shiftT > S + 0.50);
+                    biteTo = ready ? 1 : 0; close = 0.10;
+                    const double blip = clampd(9.0 * (wt * 1.01 - ahead) / redW + 0.05, 0, 0.95);
+                    want = ready ? std::max(pedal * smooth01((bite - 0.2) / 0.6), blip * (1 - bite) * 0.4) : blip;
+                }
+                if (biteTo > 0 && bite > 0.99) finishShift();
             }
         } else if (automatic) automaticShifts();
         bite = travel(bite, biteTo, close, open);
@@ -1010,10 +1027,10 @@ private:
             idleAir = bypass * (1 - opening) + idleAir * opening;
         }
 
-        // Rev limiter: cuts the spark until the revs have dropped a little. Holding the brake
-        // and the gas in first gear uses it as launch control, at a lower speed.
+        // Launch control uses a lower limit. A hard cut lets the revs fall further between bursts.
         const double lim = launchHold ? spec.idle + 0.42 * (red - spec.idle) : red;
-        if (limiting) { limitHold -= DT; if (!holdRpm && limitHold <= 0 && r < lim * 0.978) limiting = false; }
+        const double resume = spec.limiter == Limiter::HardCut && !launchHold ? 0.960 : 0.978;
+        if (limiting) { limitHold -= DT; if (!holdRpm && limitHold <= 0 && r < lim * resume) limiting = false; }
         else if (r > lim && !holdRpm) { limiting = true; limitHold = 0.012; }
 
         // Overrun: most injected engines stop fuelling when you lift off, and ease it back in near idle.
@@ -1068,11 +1085,19 @@ private:
         double eff = 1, late = 0;
         c.burning = false;
 
+        // A spark cut sends this charge to the exhaust. A fuel cut pumps only air.
+        const bool cutFuel = spec.diesel || (!holdRpm && spec.limiter != Limiter::SparkCut);
+        if (cutFuel && limiting) {
+            banks[c.s.bank].fuel = 0;    // fresh air flushes out mixture left by a previous spark cut
+            return;
+        }
+        double delivery = 1;
+        if (cutFuel && spec.limiter != Limiter::HardCut && rpm() > spec.redline * 0.97)
+            delivery = clampd((spec.redline * 1.03 - rpm()) / (spec.redline * 0.06), 0, 1);
         if (spec.diesel) {
-            if (!ignition || limiting || catchT > 0 || !c.fires) return;
+            if (!ignition || catchT > 0 || !c.fires) return;
             double full = c.mf * 1.75e6;
-            c.Q = full * std::min(1.0, thr) * (1 + spec.burnVar * rng.gauss()) * c.trim;
-            if (rpm() > spec.redline * 0.97) c.Q *= clampd((spec.redline * 1.03 - rpm()) / (spec.redline * 0.06), 0, 1);
+            c.Q = full * std::min(1.0, thr) * (1 + spec.burnVar * rng.gauss()) * c.trim * delivery;
             ignitionDelay(c, n, clampd(c.Q / std::max(full, 1e-9), 0.001, 1));
             c.burning = c.Q > 0; c.xb = 0;
             c.mf *= 1 - 0.9 * clampd(c.Q / std::max(full, 1e-9), 0, 1);      // oxygen used up
@@ -1101,7 +1126,7 @@ private:
             if (startT < 0 || (startT > 0 && thrLP > 0.05 && !cough)) banks[c.s.bank].fuel += c.mf * (0.25 + spec.crackle);        // unburnt mixture leaves
             return;
         }
-        c.Q = c.mf * fuelMix * clampd(eff, 0.1, 1.25) * c.trim * idleSpark;
+        c.Q = c.mf * fuelMix * clampd(eff, 0.1, 1.25) * c.trim * idleSpark * delivery;
         if (spec.reductionStart && startT >= 0) {                           // the first burns are weaker
             const double first = spec.cyl.size() >= 8 || spec.mass < 450 ? 1.0 : 0.50 + 0.50 * spec.startOpen;
             c.Q *= first + (1 - first) * smooth01(startT / 0.30);
@@ -2006,7 +2031,9 @@ static std::vector<double> even(int n, double cycle = 720) {
     };
     std::vector<EngineSpec> list; std::string id;
     auto add = [&](const std::string& name, const std::string& blurb, const std::function<void(EngineSpec&)>& f) {
-        EngineSpec s; s.id.swap(id); s.name = name; s.blurb = blurb; f(s); list.push_back(s);
+        EngineSpec s; s.id.swap(id); s.name = name; s.blurb = blurb; f(s);
+        if (s.diesel && s.limiter == Limiter::SparkCut) s.limiter = Limiter::FuelCut;
+        list.push_back(s);
     };
 
     #if !__has_include(<engines.inc>)
@@ -2758,7 +2785,7 @@ struct Readings {
 };
 
 static int runInteractive() {
-    const std::vector<EngineSpec> specs = makeEngines();
+    auto specs = makeEngines();
     Studio studio;
 
     // The audio thread owns the running engine. The screen thread hands it commands.
@@ -2781,6 +2808,9 @@ static int runInteractive() {
         std::unique_ptr<Engine> next;
         {
             std::lock_guard<std::mutex> l(mx);
+            EngineSpec& tuning = (incoming ? incoming : running)->spec;
+            tuning.autoBlip = specs[current].autoBlip;
+            tuning.limiter = specs[current].limiter;
             if (incoming && !outgoing) next = std::move(incoming);
             if (cmdShift) { if (running->userShift(cmdShift) == Engine::Shift::TooFast) tooFast = true; cmdShift = 0; }
             if (cmdIgnition) { running->toggleIgnition(); cmdIgnition = false; }
@@ -2863,7 +2893,14 @@ static int runInteractive() {
             else if (k == 'e') { std::lock_guard<std::mutex> l(mx); cmdIgnition = true; }
             else if (k == 'k') { autoOn = false; latched = 0; say("Cold start: the engine stops first"); std::lock_guard<std::mutex> l(mx); cmdCold = true; }
             else if (k == 'a') { autoOn = !autoOn; latched = 0; std::lock_guard<std::mutex> l(mx); cmdAuto = true; }
-            else if ((k == 'g' || k == 't' || k == 'b') && specs[want].propeller) continue;     // no gearbox or wheels
+            else if ((k == 'g' || k == 't' || k == 'b' || k == 'm' || k == 'f') && specs[want].propeller) continue;
+            else if (k == 'm' || k == 'f') {
+                std::lock_guard<std::mutex> l(mx);
+                EngineSpec& s = specs[want];
+                if (k == 'm') s.autoBlip = !s.autoBlip;
+                else if (s.limiter != Limiter::FuelCut) s.limiter = Limiter::FuelCut;
+                else s.limiter = s.diesel ? Limiter::HardCut : Limiter::SparkCut;
+            }
             else if (k == 'b') {                          // holds both pedals, then lets go of the brake
                 if (launch) { launch = false; latched = 1; say("Full gas until you press W, S or 0-9"); }
                 else if (!t.running) say("Launch control needs a running engine");
@@ -2896,9 +2933,9 @@ static int runInteractive() {
         }
         padDriving = padOnPedals;
         if (want != current) {
-            current = want; latched = 0; launch = false;
-            auto e = std::make_unique<Engine>(specs[current]); e->setCold(0); e->start();     // K plays the cold start
-            std::lock_guard<std::mutex> l(mx); incoming = std::move(e);
+            latched = 0; launch = false;
+            auto e = std::make_unique<Engine>(specs[want]); e->setCold(0); e->start();     // K plays the cold start
+            std::lock_guard<std::mutex> l(mx); current = want; incoming = std::move(e);
         }
         thrCmd = std::max({con.gasLevel(), padGas, latched, blip > 0 ? 0.85 : 0.0, con.space && (t.gear > 0 || autoGear) ? 1.0 : 0.0, launch ? 1.0 : 0.0});
         brakeCmd = std::max(con.braking || launch ? 0.85 : 0.0, padBrake);
@@ -2984,6 +3021,11 @@ static int runInteractive() {
             put("  \x1b[1mB\x1b[0m launch control  \x1b[1mG\x1b[0m automatic gearbox  \x1b[1mT\x1b[0m traction control  \x1b[1mL\x1b[0m stalling");
             put("  \x1b[1m\u2190 \u2192\x1b[0m engine  \x1b[1mE\x1b[0m ignition  \x1b[1mK\x1b[0m cold start  \x1b[1mA\x1b[0m auto-drive  \x1b[1mU\x1b[0m km/h or mph");
             put("  \x1b[1mC\x1b[0m mic  \x1b[1m+/-\x1b[0m volume  \x1b[1mR\x1b[0m record  \x1b[1mBackspace\x1b[0m clear peaks and times  \x1b[1mQ\x1b[0m quit");
+        }
+        if (!s.propeller) {
+            const char* mode = s.limiter == Limiter::HardCut ? "hard cut (popcorn)" : s.limiter == Limiter::FuelCut ? "fuel cut" : "spark cut";
+            std::snprintf(line, sizeof line, "  *M* auto-blip *%s*  *F* limiter *%s*", s.autoBlip ? "sport" : "stock", mode);
+            put(styled(line));
         }
         std::string warn = cpu > 0.9 ? "This computer cannot keep up; build with optimisation (-O2)" : "";
         o += "  \x1b[38;5;214m" + (T < noteUntil ? note : warn) + "\x1b[0m\x1b[K\x1b[J";
