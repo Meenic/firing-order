@@ -448,10 +448,8 @@ public:
         if (shapeHiss()) advanceHiss(gasSpeed);
 
         double torque = 0, knock = 0, runnerFlow = 0;
-        for (auto& c : cyls) {
-            if (spec.kind == Kind::TwoStroke) stepTwoStroke(c, dTheta, torque, knock, runnerFlow);
-            else                              stepFourStroke(c, dTheta, torque, knock, runnerFlow);
-        }
+        if (spec.kind == Kind::TwoStroke) for (auto& c : cyls) stepTwoStroke(c, dTheta, torque, knock, runnerFlow);
+        else stepFourStrokes(dTheta, torque, knock, runnerFlow);
 
         if (spec.pumpInjector || spec.commonRail) running += (((starter > 0 && startT <= 0) || catchT > 0 ? 0.0 : 1.0) - running) * DT * 60;
         stepIntake(runnerFlow, in);
@@ -590,6 +588,7 @@ private:
         double premixed = 0, flash = 5;                    // diesel: share that burns at once, and over how many degrees
         bool   armed = true, burning = false, fires = true;
         double Ux = 0;                                     // last exhaust flow
+        double ph = 0, Vn = 0, Aev = 0, Aiv = 0, jet = 0;  // this step's figures, from one stage to the next
         double trim = 1;                                   // each cylinder is a little different
         double Pcc = PATM;                                 // crankcase pressure (two-stroke)
         double lastPh = 0;
@@ -1185,7 +1184,8 @@ private:
     }
 
 
-    void exhaustFlow(Cylinder& c, double A) {
+    // jet: this step's rng.bi() for the turbulence at the valve, drawn by the caller unless A <= 1e-9.
+    void exhaustFlow(Cylinder& c, double A, double jet) {
         Header& h = headers[c.header];
         if (A <= 1e-9) { c.Ux = 0; return; }
         double Up;
@@ -1193,7 +1193,7 @@ private:
         const double md = valveFlow(c.P, c.T, c.V, Pp, 850, h.pipe.Z, A, Up);
         moveMass(c, md, 850, 0);
         const double dry = Up;
-        Up *= (1 + 0.04 * rush * spec.exNoise * rng.bi());        // turbulent jet at the valve
+        Up *= (1 + 0.04 * rush * spec.exNoise * jet);             // turbulent jet at the valve
         if (shapeHiss()) {
             const double burst = smooth01((c.P - Pp) / PATM);      // keep more of the first rush
             hissHeaders[c.header].U += 0.32 * hissDepth * (1 - 0.36 * burst) * (Up - dry);
@@ -1220,7 +1220,16 @@ private:
     }
 
     // ---- four-stroke piston and rotary -------------------------------------------
-    void stepFourStroke(Cylinder& c, double dTheta, double& torque, double& knock, double& runnerFlow) {
+    // All cylinders one stage at a time, so that the processor can work on several at once.
+    // What they share keeps its order: a cylinder's random numbers are drawn together, the sums add up cylinder by cylinder.
+    void stepFourStrokes(double dTheta, double& torque, double& knock, double& runnerFlow) {
+        for (auto& c : cyls) beginFourStroke(c);
+        for (auto& c : cyls) compress(c, c.Vn, c.ph, dTheta, PATM, torque, knock);
+        for (auto& c : cyls) exhaustFlow(c, c.Aev, c.jet);
+        for (auto& c : cyls) intakeFlow(c, runnerFlow);
+    }
+    // What happens once a cycle, then this step's volume, valve openings and random number for the exhaust.
+    void beginFourStroke(Cylinder& c) {
         double sh = thetaDeg - c.s.fireDeg;
         if (sh < 0) sh += cycle;
         const double a = sh * norm;                                      // 0..720, 0 = firing TDC
@@ -1244,15 +1253,17 @@ private:
         valveTicks(c, a);
         c.lastPh = ph;
 
-        compress(c, volume(a), ph, dTheta, PATM, torque, knock);
-        exhaustFlow(c, Aex * opening(a, spec.evo, spec.evc));
-
+        c.ph = ph; c.Vn = volume(a);
+        c.Aev = Aex * opening(a, spec.evo, spec.evc);
+        c.Aiv = Ain * opening(a, spec.ivo, spec.ivc);
+        c.jet = c.Aev <= 1e-9 ? 0 : rng.bi();
+    }
+    void intakeFlow(Cylinder& c, double& runnerFlow) {
         c.runner.arrive(1.0);
         double Up = 0;
-        const double Aiv = Ain * opening(a, spec.ivo, spec.ivc);
-        if (Aiv > 1e-9) {
+        if (c.Aiv > 1e-9) {
             const double Pp = PATM + 2 * c.runner.outB;
-            const double md = valveFlow(c.P, c.T, c.V, Pp, 315, c.runner.Z, Aiv, Up);
+            const double md = valveFlow(c.P, c.T, c.V, Pp, 315, c.runner.Z, c.Aiv, Up);
             intakeMass(c, md);
         }
         finishRunner(c, Up, runnerFlow);
@@ -1297,7 +1308,8 @@ private:
         if (kick && omega < 1) c.P += (PATM - c.P) * DT * 6;      // between two kicks it leaks past the rings
         compress(c, Vn, ph, dTheta, c.Pcc, torque, knock);
         if (spec.reductionStart && c.burning && c.xb > 0) boot.fired = true;
-        exhaustFlow(c, Aex * 2.3 * opening(a, spec.evo, 360 - spec.evo));
+        const double Aev = Aex * 2.3 * opening(a, spec.evo, 360 - spec.evo);
+        exhaustFlow(c, Aev, Aev <= 1e-9 ? 0 : rng.bi());
 
         // transfer ports: crankcase -> cylinder
         const double At = Ain * 1.9 * opening(a, spec.ivo, 360 - spec.ivo);
